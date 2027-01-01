@@ -38,6 +38,8 @@ import {
 } from '@/utils/macros';
 import {
   applyMealUpdateInList,
+  removeItemFromMealItems,
+  restoreItemIntoMealItems,
   type ConfirmedMealPayload,
 } from '@/utils/mealEditor';
 
@@ -501,11 +503,85 @@ function HomePageContent() {
     }
   };
 
+  const handleRemoveMealItem = async (entry: MealEntry, item: FoodItem) => {
+    const removal = removeItemFromMealItems(entry.items, item.id);
+    if (!removal) return;
+
+    const { removedItem, removedIndex, remainingItems } = removal;
+    let undone = false;
+
+    try {
+      if (remainingItems.length > 0) {
+        const updated = await storageService.updateMeal(entry.id, {
+          items: remainingItems,
+        });
+        if (updated) {
+          setEntries((prev) => applyMealUpdateInList(prev, updated));
+        }
+        await loadDayData(selectedDate);
+      } else {
+        await storageService.deleteMeal(entry.id);
+        await loadDayData(selectedDate);
+      }
+
+      triggerHaptic();
+      showToast(
+        remainingItems.length > 0
+          ? `"${removedItem.name}" kaldırıldı`
+          : `"${removedItem.name}" kaldırıldı (öğün silindi)`,
+        {
+          variant: 'info',
+          actionLabel: 'Geri Al',
+          durationMs: 5000,
+          onAction: () => {
+            if (undone) return;
+            undone = true;
+            void (async () => {
+              try {
+                const latestEntries = await storageService.getEntries();
+                const currentMeal = latestEntries.find((e) => e.id === entry.id);
+                if (currentMeal) {
+                  const restoredItems = restoreItemIntoMealItems(
+                    currentMeal.items,
+                    removedItem,
+                    removedIndex
+                  );
+                  await storageService.updateMeal(entry.id, {
+                    items: restoredItems,
+                  });
+                } else {
+                  await storageService.addEntry({
+                    id: entry.id,
+                    date: entry.date,
+                    timestamp: entry.timestamp,
+                    category: entry.category,
+                    title: entry.title,
+                    rawInput: entry.rawInput,
+                    items: [removedItem],
+                    source: entry.source,
+                  });
+                }
+                await loadDayData(selectedDate);
+                showToast(`"${removedItem.name}" geri yüklendi ✓`);
+              } catch {
+                showToast('Kalem geri yüklenemedi.', { variant: 'error' });
+              }
+            })();
+          },
+        }
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Kalem kaldırılamadı.', {
+        variant: 'error',
+      });
+    }
+  };
+
   return (
-    <div className="min-h-dvh bg-[#09090b] text-zinc-100">
+    <div className="min-h-dvh overflow-x-clip bg-[#09090b] text-zinc-100 touch-pan-y">
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
 
-      <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col pb-40">
+      <div className="mx-auto flex min-h-dvh w-full max-w-lg min-w-0 flex-col pb-40">
         <DateHeader
           selectedDate={selectedDate}
           todayDate={todayDate}
@@ -522,7 +598,7 @@ function HomePageContent() {
           onOpenSupplements={() => setSupplementSheetOpen(true)}
         />
 
-        <main className="flex-1 px-4 pt-3">
+        <main className="min-w-0 flex-1 px-4 pt-3">
           <div className="mb-2.5 flex items-center justify-between">
             <h1 className="text-sm font-semibold tracking-tight text-zinc-200">
               Günün Öğünleri
@@ -577,6 +653,9 @@ function HomePageContent() {
                   onEdit={handleEditEntry}
                   onSaveAsFavorite={(item) => void handleSaveEntryAsFavorite(item)}
                   onDelete={(item) => void handleDeleteEntry(item)}
+                  onRemoveItem={(targetEntry, targetItem) =>
+                    void handleRemoveMealItem(targetEntry, targetItem)
+                  }
                 />
               ))}
             </div>

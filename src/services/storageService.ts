@@ -15,6 +15,7 @@ import type {
 import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
 import {
   buildBrandShortTag,
+  isStrictProductMatch,
   normalizeBrandKey,
   normalizeProductKey,
 } from '@/utils/supplementMatch';
@@ -89,6 +90,16 @@ export class StorageQuotaError extends Error {
   }
 }
 
+export interface UpdateBrandProductInput {
+  sourceBrandId: string;
+  productId: string;
+  brandName: string;
+  productName: string;
+  servingLabel: string;
+  defaultAmount?: number;
+  macros: MacroValues;
+}
+
 export interface NutritionStorageAdapter {
   getGoals(): Promise<DailyGoals>;
   saveGoals(goals: DailyGoals): Promise<DailyGoals>;
@@ -133,6 +144,9 @@ export interface NutritionStorageAdapter {
     defaultAmount?: number;
     pinBrand?: boolean;
   }): Promise<{ brand: SupplementBrand; product: BrandProduct; created: boolean }>;
+  updateBrandProduct(
+    input: UpdateBrandProductInput
+  ): Promise<{ brand: SupplementBrand; product: BrandProduct }>;
   deleteProduct(brandId: string, productId: string): Promise<void>;
   resetSeedBrands(): Promise<SupplementBrand[]>;
 
@@ -657,6 +671,192 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
     this.writeJson(STORAGE_KEYS.brands, next);
   }
 
+  async updateBrandProduct(
+    input: UpdateBrandProductInput
+  ): Promise<{ brand: SupplementBrand; product: BrandProduct }> {
+    const trimmedBrand = input.brandName.trim();
+    const trimmedProduct = input.productName.trim();
+    const trimmedServing = input.servingLabel.trim();
+
+    if (!trimmedBrand || !trimmedProduct || !trimmedServing) {
+      throw new Error('Marka, ürün adı ve porsiyon/ölçek etiketi boş olamaz.');
+    }
+
+    if (
+      input.defaultAmount !== undefined &&
+      (!Number.isFinite(input.defaultAmount) || input.defaultAmount <= 0)
+    ) {
+      throw new Error('Varsayılan servis adedi 0’dan büyük geçerli bir sayı olmalıdır.');
+    }
+
+    const all = await this.getBrands();
+    const sourceBrand = all.find((b) => b.id === input.sourceBrandId);
+    if (!sourceBrand) {
+      throw new Error('Güncellenecek ürünün markası bulunamadı.');
+    }
+
+    const existingProduct = sourceBrand.products.find((p) => p.id === input.productId);
+    if (!existingProduct) {
+      throw new Error('Güncellenecek ürün bulunamadı.');
+    }
+
+    const targetBrandKey = normalizeBrandKey(trimmedBrand);
+    if (!targetBrandKey) {
+      throw new Error('Geçerli bir marka adı girin.');
+    }
+
+    const hasProductConflict = (
+      products: readonly BrandProduct[],
+      brandNameForCompare: string,
+      candidateName: string,
+      ignoreProductId?: string
+    ): BrandProduct | undefined => {
+      const candidateKey = normalizeProductKey(candidateName, brandNameForCompare);
+      return products.find((p) => {
+        if (ignoreProductId && p.id === ignoreProductId) return false;
+        const existingKey = normalizeProductKey(p.name, brandNameForCompare);
+        return (
+          (Boolean(candidateKey) && existingKey === candidateKey) ||
+          isStrictProductMatch(candidateName, p.name, brandNameForCompare) ||
+          isStrictProductMatch(p.name, candidateName, brandNameForCompare)
+        );
+      });
+    };
+
+    const nextDefaultAmount =
+      input.defaultAmount !== undefined
+        ? input.defaultAmount
+        : Number.isFinite(existingProduct.defaultAmount) && existingProduct.defaultAmount > 0
+          ? existingProduct.defaultAmount
+          : 1;
+
+    const sanitizedMacros = sanitizeMacros(input.macros);
+
+    // Same brand: update product in-place
+    if (normalizeBrandKey(sourceBrand.name) === targetBrandKey) {
+      const nextProdKey = normalizeProductKey(trimmedProduct, sourceBrand.name);
+      if (!nextProdKey) {
+        throw new Error('Ürün adı marka adından farklı ve geçerli olmalıdır.');
+      }
+
+      const duplicate = hasProductConflict(
+        sourceBrand.products,
+        sourceBrand.name,
+        trimmedProduct,
+        existingProduct.id
+      );
+      if (duplicate) {
+        throw new Error(
+          `"${sourceBrand.name}" markasında "${duplicate.name}" zaten kayıtlı.`
+        );
+      }
+
+      const updatedProduct: BrandProduct = {
+        ...existingProduct,
+        brandId: sourceBrand.id,
+        name: trimmedProduct,
+        servingLabel: trimmedServing,
+        defaultAmount: nextDefaultAmount,
+        macros: sanitizedMacros,
+      };
+
+      const updatedBrand: SupplementBrand = {
+        ...sourceBrand,
+        products: sourceBrand.products.map((p) =>
+          p.id === existingProduct.id ? updatedProduct : p
+        ),
+      };
+
+      const nextBrands = all.map((b) => (b.id === sourceBrand.id ? updatedBrand : b));
+      this.writeJson(STORAGE_KEYS.brands, nextBrands);
+      return { brand: updatedBrand, product: updatedProduct };
+    }
+
+    // Move to another existing brand
+    const existingTargetBrand = all.find(
+      (b) => normalizeBrandKey(b.name) === targetBrandKey
+    );
+    if (existingTargetBrand) {
+      const nextProdKey = normalizeProductKey(trimmedProduct, existingTargetBrand.name);
+      if (!nextProdKey) {
+        throw new Error('Ürün adı marka adından farklı ve geçerli olmalıdır.');
+      }
+
+      const duplicate = hasProductConflict(
+        existingTargetBrand.products,
+        existingTargetBrand.name,
+        trimmedProduct
+      );
+      if (duplicate) {
+        throw new Error(
+          `"${existingTargetBrand.name}" markasında "${duplicate.name}" zaten kayıtlı.`
+        );
+      }
+
+      const updatedProduct: BrandProduct = {
+        ...existingProduct,
+        brandId: existingTargetBrand.id,
+        name: trimmedProduct,
+        servingLabel: trimmedServing,
+        defaultAmount: nextDefaultAmount,
+        macros: sanitizedMacros,
+      };
+
+      const updatedSourceBrand: SupplementBrand = {
+        ...sourceBrand,
+        products: sourceBrand.products.filter((p) => p.id !== existingProduct.id),
+      };
+
+      const updatedTargetBrand: SupplementBrand = {
+        ...existingTargetBrand,
+        products: [...existingTargetBrand.products, updatedProduct],
+      };
+
+      const nextBrands = all.map((b) => {
+        if (b.id === sourceBrand.id) return updatedSourceBrand;
+        if (b.id === existingTargetBrand.id) return updatedTargetBrand;
+        return b;
+      });
+      this.writeJson(STORAGE_KEYS.brands, nextBrands);
+      return { brand: updatedTargetBrand, product: updatedProduct };
+    }
+
+    // Move to a brand-new brand (created & pinned)
+    const nextProdKey = normalizeProductKey(trimmedProduct, trimmedBrand);
+    if (!nextProdKey) {
+      throw new Error('Ürün adı marka adından farklı ve geçerli olmalıdır.');
+    }
+
+    const newBrandId = createId('brand');
+    const updatedProduct: BrandProduct = {
+      ...existingProduct,
+      brandId: newBrandId,
+      name: trimmedProduct,
+      servingLabel: trimmedServing,
+      defaultAmount: nextDefaultAmount,
+      macros: sanitizedMacros,
+    };
+
+    const newBrand: SupplementBrand = {
+      id: newBrandId,
+      name: trimmedBrand,
+      shortTag: buildBrandShortTag(trimmedBrand) || undefined,
+      isPinned: true,
+      products: [updatedProduct],
+    };
+
+    const nextBrands = all
+      .map((b) =>
+        b.id === sourceBrand.id
+          ? { ...b, products: b.products.filter((p) => p.id !== existingProduct.id) }
+          : b
+      )
+      .concat(newBrand);
+
+    this.writeJson(STORAGE_KEYS.brands, nextBrands);
+    return { brand: newBrand, product: updatedProduct };
+  }
+
   async resetSeedBrands(): Promise<SupplementBrand[]> {
     const all = await this.getBrands();
     const seeded = cloneSeedBrands();
@@ -716,4 +916,10 @@ export function updateMeal(
 
 export function deleteMeal(id: string): Promise<void> {
   return storageService.deleteMeal(id);
+}
+
+export function updateBrandProduct(
+  input: UpdateBrandProductInput
+): Promise<{ brand: SupplementBrand; product: BrandProduct }> {
+  return storageService.updateBrandProduct(input);
 }

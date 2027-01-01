@@ -18,7 +18,7 @@ export function QuickFavorites({
 }: QuickFavoritesProps) {
   return (
     <section aria-label="Hızlı ekleme şeridi" className="px-4 py-1.5">
-      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 overscroll-x-contain [touch-action:pan-x_pan-y]">
         <button
           type="button"
           onClick={onOpenSupplements}

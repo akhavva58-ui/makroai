@@ -164,3 +164,35 @@ export function applyMealUpdateInList(
   }
   return next.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
+
+export function removeItemFromMealItems(
+  items: readonly FoodItem[],
+  itemId: string
+): { removedItem: FoodItem; removedIndex: number; remainingItems: FoodItem[] } | null {
+  const removedIndex = items.findIndex((item) => item.id === itemId);
+  if (removedIndex < 0) return null;
+
+  const target = items[removedIndex];
+  if (!target) return null;
+
+  return {
+    removedItem: cloneFoodItem(target, { includeAutoCatalogCandidate: false }),
+    removedIndex,
+    remainingItems: items.filter((item) => item.id !== itemId),
+  };
+}
+
+export function restoreItemIntoMealItems(
+  currentItems: readonly FoodItem[],
+  itemToRestore: FoodItem,
+  originalIndex: number
+): FoodItem[] {
+  if (currentItems.some((item) => item.id === itemToRestore.id)) {
+    return [...currentItems];
+  }
+
+  const next = [...currentItems];
+  const insertAt = Math.min(Math.max(0, originalIndex), next.length);
+  next.splice(insertAt, 0, cloneFoodItem(itemToRestore, { includeAutoCatalogCandidate: false }));
+  return next;
+}

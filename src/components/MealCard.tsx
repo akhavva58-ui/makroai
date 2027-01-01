@@ -16,16 +16,19 @@ import {
   ENTRY_SOURCE_LABELS,
   MEAL_CATEGORY_LABELS,
   type EntrySource,
+  type FoodItem,
   type MealEntry,
 } from '@/types/nutrition';
 import { formatTurkishTime } from '@/utils/date';
 import { formatMacroNumber } from '@/utils/macros';
+import { SwipeableMealItemRow } from '@/components/SwipeableMealItemRow';
 
 interface MealCardProps {
   entry: MealEntry;
   onEdit: (entry: MealEntry) => void;
   onSaveAsFavorite: (entry: MealEntry) => void;
   onDelete: (entry: MealEntry) => void;
+  onRemoveItem: (entry: MealEntry, item: FoodItem) => void;
 }
 
 function SourceBadgeIcon({ source }: { source: EntrySource }) {
@@ -49,8 +52,12 @@ export function MealCard({
   onEdit,
   onSaveAsFavorite,
   onDelete,
+  onRemoveItem,
 }: MealCardProps) {
   const [expanded, setExpanded] = useState(false);
+  const [openSwipeItemId, setOpenSwipeItemId] = useState<string | null>(null);
+  const [openMenuItemId, setOpenMenuItemId] = useState<string | null>(null);
+
   const categoryLabel = MEAL_CATEGORY_LABELS[entry.category];
   const sourceLabel = ENTRY_SOURCE_LABELS[entry.source];
   const displayTitle =
@@ -60,12 +67,23 @@ export function MealCard({
       : `${categoryLabel} (${entry.items.length} kalem)`) ||
     categoryLabel;
 
+  const toggleExpanded = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (!next) {
+        setOpenSwipeItemId(null);
+        setOpenMenuItemId(null);
+      }
+      return next;
+    });
+  };
+
   return (
-    <article className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#121216] transition-colors hover:border-white/[0.12]">
-      <div className="flex items-center gap-2 px-4 py-3.5">
+    <article className="min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#121216] transition-colors hover:border-white/[0.12] touch-pan-y">
+      <div className="flex min-w-0 items-center gap-2 px-4 py-3.5">
         <button
           type="button"
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={toggleExpanded}
           aria-expanded={expanded}
           className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
         >
@@ -120,7 +138,7 @@ export function MealCard({
 
           <button
             type="button"
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             aria-label={
               expanded ? `${displayTitle} detaylarını gizle` : `${displayTitle} detaylarını göster`
@@ -146,52 +164,44 @@ export function MealCard({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-            className="border-t border-white/[0.06] bg-[#0f0f13] px-4 pt-3 pb-3.5"
+            className="min-w-0 overflow-x-clip rounded-b-2xl border-t border-white/[0.06] bg-[#0f0f13] px-4 pt-3 pb-3.5 touch-pan-y"
           >
-            <ul className="space-y-2.5">
+            <ul className="min-w-0 max-h-[60dvh] space-y-2 overflow-y-auto overflow-x-clip overscroll-y-contain touch-pan-y [-webkit-overflow-scrolling:touch]">
               {entry.items.map((item) => (
-                <li
+                <SwipeableMealItemRow
                   key={item.id}
-                  className="flex items-start justify-between gap-3 rounded-xl bg-white/[0.025] px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium text-zinc-100">{item.name}</span>
-                      {item.amountText ? (
-                        <span className="text-xs text-zinc-400">· {item.amountText}</span>
-                      ) : null}
-                      {item.isEstimated ? (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                          Tahmini
-                        </span>
-                      ) : null}
-                    </div>
-                    {item.notes ? (
-                      <p className="mt-0.5 text-xs text-zinc-400">{item.notes}</p>
-                    ) : null}
-                  </div>
-
-                  <div className="shrink-0 text-right tabular-nums">
-                    <p className="text-xs font-semibold text-zinc-100">
-                      {formatMacroNumber(item.macros.kcal, 0)} kcal
-                    </p>
-                    <p className="text-[11px] text-zinc-400">
-                      P {formatMacroNumber(item.macros.protein, 1)} · K{' '}
-                      {formatMacroNumber(item.macros.carb, 1)} · Y{' '}
-                      {formatMacroNumber(item.macros.fat, 1)}
-                    </p>
-                  </div>
-                </li>
+                  item={item}
+                  isSwipeOpen={openSwipeItemId === item.id}
+                  isMenuOpen={openMenuItemId === item.id}
+                  onOpenSwipe={(id) => {
+                    setOpenMenuItemId(null);
+                    setOpenSwipeItemId(id);
+                  }}
+                  onCloseSwipe={(id) => {
+                    setOpenSwipeItemId((prev) => (prev === id ? null : prev));
+                  }}
+                  onToggleMenu={(id) => {
+                    setOpenSwipeItemId(null);
+                    setOpenMenuItemId((prev) => (prev === id ? null : id));
+                  }}
+                  onCloseMenu={() => setOpenMenuItemId(null)}
+                  onEditMeal={() => onEdit(entry)}
+                  onRemove={(targetItem) => {
+                    setOpenSwipeItemId((prev) => (prev === targetItem.id ? null : prev));
+                    setOpenMenuItemId((prev) => (prev === targetItem.id ? null : prev));
+                    onRemoveItem(entry, targetItem);
+                  }}
+                />
               ))}
             </ul>
 
             {entry.rawInput ? (
-              <p className="mt-2.5 rounded-xl border border-white/[0.05] bg-black/25 px-3 py-2 text-xs text-zinc-400">
+              <p className="mt-2.5 min-w-0 break-words rounded-xl border border-white/[0.05] bg-black/25 px-3 py-2 text-xs text-zinc-400">
                 <span className="font-medium text-zinc-300">Ham giriş:</span> {entry.rawInput}
               </p>
             ) : null}
 
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
+            <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
               <button
                 type="button"
                 onClick={() => onEdit(entry)}

@@ -8,6 +8,7 @@ import {
   Download,
   FileSpreadsheet,
   Lock,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -16,9 +17,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { CatalogProductEditSheet } from '@/components/CatalogProductEditSheet';
 import { ToastViewport, type ToastMessage } from '@/components/ToastViewport';
-import { DEFAULT_GOALS, storageService } from '@/services/storageService';
+import {
+  DEFAULT_GOALS,
+  storageService,
+  type UpdateBrandProductInput,
+} from '@/services/storageService';
 import type {
+  BrandProduct,
   DailyGoals,
   ImportMode,
   NutritionBackupV1,
@@ -32,6 +39,7 @@ import {
   triggerBrowserDownload,
 } from '@/utils/export';
 import { createId, formatMacroNumber } from '@/utils/macros';
+import { parseDecimalInput } from '@/utils/productEditor';
 
 export default function SettingsPage() {
   const [goals, setGoals] = useState<DailyGoals>(DEFAULT_GOALS);
@@ -51,6 +59,12 @@ export default function SettingsPage() {
   const [prodProtein, setProdProtein] = useState('');
   const [prodCarb, setProdCarb] = useState('');
   const [prodFat, setProdFat] = useState('');
+
+  // Edit product sheet state
+  const [editingTarget, setEditingTarget] = useState<{
+    brand: SupplementBrand;
+    product: BrandProduct;
+  } | null>(null);
 
   // Backup import preview state
   const [pendingBackup, setPendingBackup] = useState<NutritionBackupV1 | null>(null);
@@ -178,16 +192,36 @@ export default function SettingsPage() {
       showToast('Ürün adı girin.', 'error');
       return;
     }
+
+    const macroChecks: Array<{ label: string; raw: string }> = [
+      { label: 'Kalori', raw: prodKcal },
+      { label: 'Protein', raw: prodProtein },
+      { label: 'Karbonhidrat', raw: prodCarb },
+      { label: 'Yağ', raw: prodFat },
+    ];
+    const parsedValues: number[] = [];
+    for (const check of macroChecks) {
+      const parsed = parseDecimalInput(check.raw, { allowEmpty: true, emptyValue: 0 });
+      if (!parsed.ok) {
+        showToast(
+          `${check.label} için geçerli bir sayı girin (virgül veya nokta kullanabilirsiniz).`,
+          'error'
+        );
+        return;
+      }
+      parsedValues.push(parsed.value);
+    }
+
     try {
       await storageService.upsertProduct(brandId, {
         name: trimmed,
         servingLabel: prodServing.trim() || '1 servis',
         defaultAmount: 1,
         macros: {
-          kcal: Number(prodKcal) || 0,
-          protein: Number(prodProtein) || 0,
-          carb: Number(prodCarb) || 0,
-          fat: Number(prodFat) || 0,
+          kcal: parsedValues[0] ?? 0,
+          protein: parsedValues[1] ?? 0,
+          carb: parsedValues[2] ?? 0,
+          fat: parsedValues[3] ?? 0,
         },
       });
       setAddingProductBrandId(null);
@@ -201,6 +235,17 @@ export default function SettingsPage() {
       showToast('Ürün eklendi ✓');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Ürün eklenemedi.', 'error');
+    }
+  };
+
+  const handleUpdateProduct = async (input: UpdateBrandProductInput) => {
+    const result = await storageService.updateBrandProduct(input);
+    setEditingTarget(null);
+    await loadData();
+    if (result.brand.id !== input.sourceBrandId) {
+      showToast(`Ürün güncellendi ve ${result.brand.name} markasına taşındı ✓`);
+    } else {
+      showToast('Ürün güncellendi ✓');
     }
   };
 
@@ -296,19 +341,19 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="min-h-dvh bg-[#09090b] text-zinc-100">
+    <div className="min-h-dvh overflow-x-clip overscroll-y-contain bg-[#09090b] text-zinc-100 touch-pan-y">
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
 
-      <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col gap-5 px-4 pb-16 pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <header className="flex items-center gap-2.5">
+      <div className="mx-auto flex min-h-dvh w-full max-w-lg min-w-0 flex-col gap-5 px-4 pb-16 pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <header className="flex min-w-0 items-center gap-2.5">
           <Link
             href="/"
             aria-label="Ana ekrana dön"
-            className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#121216] text-zinc-300 transition-colors hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#121216] text-zinc-300 transition-colors hover:text-white"
           >
             <ArrowLeft className="h-4.5 w-4.5" aria-hidden="true" />
           </Link>
-          <div>
+          <div className="min-w-0 flex-1">
             <h1 className="text-lg font-bold tracking-tight text-zinc-50">Ayarlar</h1>
             <p className="text-xs text-zinc-400">
               Hedefler, markalar ve veri yedekleme
@@ -317,8 +362,8 @@ export default function SettingsPage() {
         </header>
 
         {/* Daily Goals */}
-        <section className="rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
-          <div className="mb-3 flex items-baseline justify-between gap-2">
+        <section className="min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
+          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">Günlük Hedefler</h2>
             <span className="text-[11px] text-zinc-400 tabular-nums">
               Makrolar ≈ {formatMacroNumber(estimatedMacroKcal, 0)} kcal
@@ -328,9 +373,9 @@ export default function SettingsPage() {
           {loading ? (
             <div className="h-28 animate-pulse rounded-2xl bg-[#18181d]" />
           ) : (
-            <form onSubmit={handleSaveGoals} className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
+            <form onSubmit={handleSaveGoals} className="min-w-0 space-y-3">
+              <div className="grid min-w-0 grid-cols-2 gap-2.5">
+                <div className="min-w-0">
                   <label
                     htmlFor="goal-kcal"
                     className="mb-1 block text-xs font-medium text-zinc-300"
@@ -349,10 +394,10 @@ export default function SettingsPage() {
                         kcal: Math.max(0, Number(e.target.value) || 0),
                       }))
                     }
-                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
+                    className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="goal-protein"
                     className="mb-1 block text-xs font-medium text-sky-300"
@@ -371,10 +416,10 @@ export default function SettingsPage() {
                         protein: Math.max(0, Number(e.target.value) || 0),
                       }))
                     }
-                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
+                    className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="goal-carb"
                     className="mb-1 block text-xs font-medium text-amber-300"
@@ -393,10 +438,10 @@ export default function SettingsPage() {
                         carb: Math.max(0, Number(e.target.value) || 0),
                       }))
                     }
-                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
+                    className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="goal-fat"
                     className="mb-1 block text-xs font-medium text-rose-300"
@@ -415,7 +460,7 @@ export default function SettingsPage() {
                         fat: Math.max(0, Number(e.target.value) || 0),
                       }))
                     }
-                    className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
+                    className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
                   />
                 </div>
               </div>
@@ -433,9 +478,9 @@ export default function SettingsPage() {
         </section>
 
         {/* Supplement Brands & Products */}
-        <section className="rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div>
+        <section className="min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-zinc-100">
                 Supplement Markaları ve Ürünler
               </h2>
@@ -454,14 +499,14 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          <form onSubmit={handleAddBrand} className="mb-4 flex items-center gap-2">
+          <form onSubmit={handleAddBrand} className="mb-4 flex min-w-0 flex-wrap items-center gap-2">
             <input
               type="text"
               value={newBrandName}
               onChange={(e) => setNewBrandName(e.target.value)}
               placeholder="Yeni marka (örn: Bigjoy, HIQ)"
               aria-label="Yeni marka adı"
-              className="h-10 min-w-0 flex-1 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+              className="h-10 min-w-[140px] flex-1 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
             />
             <input
               type="text"
@@ -470,7 +515,7 @@ export default function SettingsPage() {
               onChange={(e) => setNewBrandTag(e.target.value)}
               placeholder="Kod"
               aria-label="Marka kısaltması"
-              className="h-10 w-16 rounded-xl border border-white/[0.1] bg-[#18181d] px-2 text-center text-xs uppercase text-zinc-100 placeholder:text-zinc-500"
+              className="h-10 w-16 shrink-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-2 text-center text-xs uppercase text-zinc-100 placeholder:text-zinc-500"
             />
             <button
               type="submit"
@@ -481,7 +526,7 @@ export default function SettingsPage() {
             </button>
           </form>
 
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             {brands.length === 0 ? (
               <p className="rounded-2xl border border-dashed border-white/[0.12] py-5 text-center text-xs text-zinc-400">
                 Kayıtlı marka yok. Yukarıdan ekleyebilir veya Varsayılan ile Proteinocean
@@ -491,10 +536,10 @@ export default function SettingsPage() {
               brands.map((brand) => (
                 <div
                   key={brand.id}
-                  className="rounded-2xl border border-white/[0.08] bg-[#18181d] p-3.5"
+                  className="min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#18181d] p-3.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-[11px] font-bold text-emerald-300">
                         {brand.shortTag || brand.name.slice(0, 2).toUpperCase()}
                       </span>
@@ -509,7 +554,7 @@ export default function SettingsPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void handleTogglePin(brand)}
@@ -539,32 +584,56 @@ export default function SettingsPage() {
                   </div>
 
                   {brand.products.length > 0 ? (
-                    <ul className="mt-3 space-y-1.5 border-t border-white/[0.06] pt-2.5">
+                    <ul className="mt-3 min-w-0 space-y-1.5 border-t border-white/[0.06] pt-2.5">
                       {brand.products.map((product) => (
                         <li
                           key={product.id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#101014] px-3 py-2"
+                          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl bg-[#101014] px-3 py-2.5"
                         >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-medium text-zinc-100">
+                          <div className="min-w-0 flex-1">
+                            <p className="break-words text-xs font-medium text-zinc-100">
                               {product.name}{' '}
                               <span className="text-zinc-400">({product.servingLabel})</span>
+                              {Math.abs(product.defaultAmount - 1) > 1e-6 ? (
+                                <span className="ml-1.5 inline-flex items-center rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 tabular-nums">
+                                  {formatMacroNumber(product.defaultAmount, 2)}×
+                                </span>
+                              ) : null}
                             </p>
-                            <p className="text-[11px] text-zinc-400 tabular-nums">
-                              {formatMacroNumber(product.macros.kcal, 0)} kcal · P{' '}
-                              {formatMacroNumber(product.macros.protein, 1)} · K{' '}
-                              {formatMacroNumber(product.macros.carb, 1)} · Y{' '}
-                              {formatMacroNumber(product.macros.fat, 1)}
+                            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-zinc-400 tabular-nums">
+                              <span>{formatMacroNumber(product.macros.kcal, 0)} kcal</span>
+                              <span className="text-sky-300/90">
+                                P {formatMacroNumber(product.macros.protein, 1)}
+                              </span>
+                              <span className="text-amber-300/90">
+                                K {formatMacroNumber(product.macros.carb, 1)}
+                              </span>
+                              <span className="text-rose-300/90">
+                                Y {formatMacroNumber(product.macros.fat, 1)}
+                              </span>
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteProduct(brand.id, product.id)}
-                            aria-label={`${product.name} sil`}
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingTarget({ brand, product })}
+                              aria-label={`${product.name} düzenle`}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-[11px] font-semibold text-zinc-200 transition-colors hover:bg-emerald-500/15 hover:text-emerald-300"
+                            >
+                              <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              Düzenle
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteProduct(brand.id, product.id)}
+                              aria-label={`${product.name} kaldır`}
+                              title="Kaldır"
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -573,7 +642,7 @@ export default function SettingsPage() {
                   {addingProductBrandId === brand.id ? (
                     <form
                       onSubmit={(e) => void handleAddProduct(e, brand.id)}
-                      className="mt-3 space-y-2 rounded-xl border border-white/[0.08] bg-[#101014] p-3"
+                      className="mt-3 min-w-0 space-y-2 overflow-x-clip rounded-xl border border-white/[0.08] bg-[#101014] p-3"
                     >
                       <input
                         type="text"
@@ -581,7 +650,7 @@ export default function SettingsPage() {
                         onChange={(e) => setProdName(e.target.value)}
                         placeholder="Ürün adı"
                         aria-label="Ürün adı"
-                        className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#18181d] px-2.5 text-xs text-zinc-100"
+                        className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2.5 text-xs text-zinc-100"
                       />
                       <input
                         type="text"
@@ -589,51 +658,47 @@ export default function SettingsPage() {
                         onChange={(e) => setProdServing(e.target.value)}
                         placeholder="1 servis etiketi (örn: 1 ölçek 25g)"
                         aria-label="1 servis etiketi"
-                        className="h-9 w-full rounded-lg border border-white/[0.1] bg-[#18181d] px-2.5 text-xs text-zinc-100"
+                        className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2.5 text-xs text-zinc-100"
                       />
-                      <div className="grid grid-cols-4 gap-1.5">
+                      <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={prodKcal}
                           onChange={(e) => setProdKcal(e.target.value)}
                           placeholder="kcal"
                           aria-label="Kalori"
-                          className="h-9 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
+                          className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
                         />
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={prodProtein}
                           onChange={(e) => setProdProtein(e.target.value)}
                           placeholder="P"
                           aria-label="Protein"
-                          className="h-9 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
+                          className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
                         />
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={prodCarb}
                           onChange={(e) => setProdCarb(e.target.value)}
                           placeholder="K"
                           aria-label="Karbonhidrat"
-                          className="h-9 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
+                          className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
                         />
                         <input
-                          type="number"
-                          min="0"
-                          step="any"
+                          type="text"
+                          inputMode="decimal"
                           value={prodFat}
                           onChange={(e) => setProdFat(e.target.value)}
                           placeholder="Y"
                           aria-label="Yağ"
-                          className="h-9 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
+                          className="h-9 w-full min-w-0 rounded-lg border border-white/[0.1] bg-[#18181d] px-2 text-xs text-zinc-100 tabular-nums"
                         />
                       </div>
-                      <div className="flex justify-end gap-2">
+                      <div className="flex flex-wrap justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setAddingProductBrandId(null)}
@@ -674,7 +739,7 @@ export default function SettingsPage() {
         </section>
 
         {/* Export / Import */}
-        <section className="rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
+        <section className="min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4">
           <h2 className="text-sm font-semibold text-zinc-100">
             Dışa / İçe Aktarma & Yedekleme
           </h2>
@@ -760,7 +825,7 @@ export default function SettingsPage() {
         <section
           aria-label="Faz 2: Yakında — Hevy Antrenman ve Ölçüm Analizi"
           data-disabled="true"
-          className="rounded-3xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-4 opacity-70"
+          className="min-w-0 overflow-x-clip rounded-3xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-4 opacity-70"
         >
           <div className="flex items-start gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/[0.05] text-zinc-400">
@@ -786,6 +851,15 @@ export default function SettingsPage() {
           </div>
         </section>
       </div>
+
+      <CatalogProductEditSheet
+        open={Boolean(editingTarget)}
+        sourceBrand={editingTarget?.brand ?? null}
+        product={editingTarget?.product ?? null}
+        allBrands={brands}
+        onClose={() => setEditingTarget(null)}
+        onSave={handleUpdateProduct}
+      />
     </div>
   );
 }

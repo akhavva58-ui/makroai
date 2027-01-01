@@ -7,6 +7,8 @@ import {
   buildRevisionStateFromMeal,
   parseMacroInput,
   prepareConfirmationPayload,
+  removeItemFromMealItems,
+  restoreItemIntoMealItems,
 } from '@/utils/mealEditor';
 
 const sampleMeal: MealEntry = {
@@ -297,5 +299,53 @@ describe('mealEditor helpers', () => {
     const unchanged = applyMealUpdateInList(list, { ...revised, id: 'missing_id' });
     expect(unchanged).toHaveLength(2);
     expect(unchanged.map((m) => m.id)).toEqual(['meal_rev_1', 'meal_other']);
+  });
+
+  it('removeItemFromMealItems removes target item cleanly, handles missing id and last item', () => {
+    expect(removeItemFromMealItems(sampleMeal.items, 'unknown')).toBeNull();
+
+    const result = removeItemFromMealItems(sampleMeal.items, 'item_1');
+    expect(result).not.toBeNull();
+    expect(result?.removedIndex).toBe(0);
+    expect(result?.removedItem.id).toBe('item_1');
+    expect(result?.removedItem.autoCatalogCandidate).toBeUndefined();
+    expect(result?.remainingItems.map((i) => i.id)).toEqual(['item_2']);
+
+    // Removing last remaining item produces empty remainingItems
+    const lastRemoval = removeItemFromMealItems(result!.remainingItems, 'item_2');
+    expect(lastRemoval?.removedIndex).toBe(0);
+    expect(lastRemoval?.remainingItems).toEqual([]);
+  });
+
+  it('restoreItemIntoMealItems restores at original index idempotently and handles out-of-order undos', () => {
+    const firstRemoval = removeItemFromMealItems(sampleMeal.items, 'item_1')!;
+    const secondRemoval = removeItemFromMealItems(firstRemoval.remainingItems, 'item_2')!;
+
+    // Out-of-order undo: restore item_2 into empty list, then item_1 at index 0
+    const afterRestore2 = restoreItemIntoMealItems(
+      secondRemoval.remainingItems,
+      secondRemoval.removedItem,
+      secondRemoval.removedIndex
+    );
+    expect(afterRestore2.map((i) => i.id)).toEqual(['item_2']);
+
+    const afterRestore1 = restoreItemIntoMealItems(
+      afterRestore2,
+      firstRemoval.removedItem,
+      firstRemoval.removedIndex
+    );
+    expect(afterRestore1.map((i) => i.id)).toEqual(['item_1', 'item_2']);
+
+    // Calling restore twice with the same item is idempotent
+    const duplicateGuard = restoreItemIntoMealItems(
+      afterRestore1,
+      firstRemoval.removedItem,
+      firstRemoval.removedIndex
+    );
+    expect(duplicateGuard.map((i) => i.id)).toEqual(['item_1', 'item_2']);
+
+    // Mutating restored item does not mutate original snapshot
+    afterRestore1[0]!.macros.kcal = 999;
+    expect(firstRemoval.removedItem.macros.kcal).toBe(330);
   });
 });

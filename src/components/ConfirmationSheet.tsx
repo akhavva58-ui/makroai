@@ -235,7 +235,7 @@ export function ConfirmationSheet({
     <AnimatePresence>
       {open && hasSource ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-hidden overscroll-none"
           role="dialog"
           aria-modal="true"
           aria-label={effectiveMode === 'edit' ? 'Öğünü düzenle' : 'Öğün onayı ve düzenleme'}
@@ -256,13 +256,13 @@ export function ConfirmationSheet({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-            className="relative z-10 flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl border border-white/[0.1] bg-[#121216]"
+            className="relative z-10 flex max-h-[92dvh] min-h-0 w-full max-w-lg flex-col overflow-x-clip rounded-t-3xl border border-white/[0.1] bg-[#121216]"
           >
-            <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-white/15" aria-hidden="true" />
+            <div className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-white/15" aria-hidden="true" />
 
             {/* Header */}
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-4 py-3">
-              <div>
+            <div className="flex min-w-0 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-4 py-3">
+              <div className="min-w-0 flex-1">
                 <h2 className="text-base font-semibold text-zinc-100">
                   {effectiveMode === 'edit' ? 'Öğünü Düzenle' : 'Öğün Özeti & Onay'}
                 </h2>
@@ -283,9 +283,9 @@ export function ConfirmationSheet({
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overflow-x-clip overscroll-y-contain px-4 py-4 touch-pan-y [-webkit-overflow-scrolling:touch]">
               {/* Total live preview */}
-              <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5 tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5 tabular-nums">
                 <div>
                   <span className="text-[11px] font-medium uppercase tracking-wide text-emerald-300">
                     Toplam
@@ -294,7 +294,7 @@ export function ConfirmationSheet({
                     {formatMacroNumber(totalMacros.kcal, 0)} kcal
                   </p>
                 </div>
-                <div className="flex items-center gap-3 text-xs font-medium">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium">
                   <span className="text-sky-300">
                     P {formatMacroNumber(totalMacros.protein, 1)}g
                   </span>
@@ -310,7 +310,7 @@ export function ConfirmationSheet({
               {/* Category selector */}
               <div>
                 <p className="mb-2 text-xs font-medium text-zinc-400">Öğün Kategorisi</p>
-                <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+                <div className="flex flex-wrap gap-1.5">
                   {MEAL_CATEGORIES.map((cat) => (
                     <button
                       key={cat}
@@ -329,7 +329,7 @@ export function ConfirmationSheet({
               </div>
 
               {/* Meal title */}
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor="confirm-meal-title"
                   className="mb-1.5 block text-xs font-medium text-zinc-400"
@@ -342,20 +342,20 @@ export function ConfirmationSheet({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="Örn: Tavuk & Basmati Pilav"
-                  className="h-10 w-full rounded-xl border border-white/[0.09] bg-[#18181d] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+                  className="h-10 w-full min-w-0 rounded-xl border border-white/[0.09] bg-[#18181d] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
                 />
               </div>
 
               {/* Items editor */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
+              <div className="min-w-0 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-medium text-zinc-400">
                     Kalemler ({items.length})
                   </p>
                   <button
                     type="button"
                     onClick={addManualItem}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.12]"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.12]"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Manuel Kalem Ekle
@@ -376,11 +376,11 @@ export function ConfirmationSheet({
                   return (
                     <div
                       key={item.id}
-                      className="space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#18181d] p-3"
+                      className="min-w-0 space-y-2.5 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#18181d] p-3"
                     >
-                      <div className="flex items-start gap-2">
-                        <div className="grid flex-1 grid-cols-3 gap-2">
-                          <div className="col-span-2">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <div className="grid min-w-0 flex-1 grid-cols-3 gap-2">
+                          <div className="col-span-2 min-w-0">
                             <label className="mb-1 block text-[11px] text-zinc-400">
                               Besin / Ürün Adı
                             </label>
@@ -391,10 +391,10 @@ export function ConfirmationSheet({
                                 updateItemField(item.id, { name: e.target.value })
                               }
                               placeholder="Örn: Tavuk göğsü"
-                              className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                              className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
                             />
                           </div>
-                          <div>
+                          <div className="min-w-0">
                             <label className="mb-1 block text-[11px] text-zinc-400">
                               Miktar
                             </label>
@@ -405,7 +405,7 @@ export function ConfirmationSheet({
                                 updateItemField(item.id, { amountText: e.target.value })
                               }
                               placeholder="200g"
-                              className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                              className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
                             />
                           </div>
                         </div>
@@ -420,8 +420,8 @@ export function ConfirmationSheet({
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-2">
-                        <div>
+                      <div className="grid min-w-0 grid-cols-4 gap-2">
+                        <div className="min-w-0">
                           <label className="mb-1 block text-[11px] text-zinc-300">kcal</label>
                           <input
                             type="text"
@@ -429,10 +429,10 @@ export function ConfirmationSheet({
                             value={getMacroInputValue(item, 'kcal')}
                             onChange={(e) => updateItemMacro(item.id, 'kcal', e.target.value)}
                             onBlur={() => clearMacroDraft(item.id, 'kcal')}
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                            className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-[11px] text-sky-300">P (g)</label>
                           <input
                             type="text"
@@ -442,10 +442,10 @@ export function ConfirmationSheet({
                               updateItemMacro(item.id, 'protein', e.target.value)
                             }
                             onBlur={() => clearMacroDraft(item.id, 'protein')}
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                            className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-[11px] text-amber-300">K (g)</label>
                           <input
                             type="text"
@@ -453,10 +453,10 @@ export function ConfirmationSheet({
                             value={getMacroInputValue(item, 'carb')}
                             onChange={(e) => updateItemMacro(item.id, 'carb', e.target.value)}
                             onBlur={() => clearMacroDraft(item.id, 'carb')}
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                            className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-[11px] text-rose-300">Y (g)</label>
                           <input
                             type="text"
@@ -464,13 +464,13 @@ export function ConfirmationSheet({
                             value={getMacroInputValue(item, 'fat')}
                             onChange={(e) => updateItemMacro(item.id, 'fat', e.target.value)}
                             onBlur={() => clearMacroDraft(item.id, 'fat')}
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                            className="h-9 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                       </div>
 
                       {item.notes || item.isEstimated ? (
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                        <div className="min-w-0 flex flex-wrap items-center gap-1.5 break-words text-[11px] text-zinc-400">
                           {item.isEstimated ? (
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-300">
                               Tahmini
@@ -486,7 +486,7 @@ export function ConfirmationSheet({
                           role="switch"
                           aria-checked={catalogEnabled}
                           onClick={() => toggleCatalogSave(item.id)}
-                          className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+                          className={`flex w-full min-w-0 items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
                             catalogEnabled
                               ? 'border-sky-500/35 bg-sky-500/10 text-sky-100'
                               : 'border-white/[0.08] bg-[#121216] text-zinc-400 hover:text-zinc-200'
@@ -538,7 +538,7 @@ export function ConfirmationSheet({
             </div>
 
             {/* Sticky Footer */}
-            <div className="flex items-center gap-2 border-t border-white/[0.08] bg-[#121216] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-white/[0.08] bg-[#121216] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
               <button
                 type="button"
                 disabled={saving}
@@ -552,7 +552,7 @@ export function ConfirmationSheet({
                 type="button"
                 disabled={saving}
                 onClick={() => void submit(false)}
-                className="h-12 flex-1 rounded-2xl bg-emerald-500 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-60"
+                className="h-12 min-w-[140px] flex-1 rounded-2xl bg-emerald-500 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-60"
               >
                 {saving
                   ? 'Kaydediliyor...'

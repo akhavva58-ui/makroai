@@ -5,9 +5,14 @@ import {
   LocalStorageNutritionService,
   STORAGE_KEYS,
   StorageQuotaError,
+  updateBrandProduct,
   updateMeal,
 } from '@/services/storageService';
 import { calculateItemsTotal, sumMacros } from '@/utils/macros';
+import {
+  findExistingCatalogProduct,
+  isStrictProductMatch,
+} from '@/utils/supplementMatch';
 
 class MockStorage implements Storage {
   private store = new Map<string, string>();
@@ -480,5 +485,162 @@ describe('LocalStorageNutritionService', () => {
 
     await deleteMeal(meal.id);
     expect(await service.getEntries()).toHaveLength(0);
+  });
+
+  it('updates a catalog product in-place preserving id/isFavorite and keeping supplementMatch and addBrandProduct intact', async () => {
+    const initial = await service.getBrands();
+    const po = initial[0]!;
+    const whey = po.products.find((p) => p.id === 'prod_po_whey')!;
+    expect(whey.isFavorite).toBe(true);
+
+    const updated = await updateBrandProduct({
+      sourceBrandId: po.id,
+      productId: whey.id,
+      brandName: 'Proteinocean',
+      productName: 'Whey Protein+',
+      servingLabel: '1 ölçek (30g)',
+      defaultAmount: 1.5,
+      macros: { kcal: 120.4, protein: 23.64, carb: 2.15, fat: 1.75 },
+    });
+
+    expect(updated.brand.id).toBe(po.id);
+    expect(updated.product.id).toBe(whey.id);
+    expect(updated.product.isFavorite).toBe(true);
+    expect(updated.product.name).toBe('Whey Protein+');
+    expect(updated.product.servingLabel).toBe('1 ölçek (30g)');
+    expect(updated.product.defaultAmount).toBe(1.5);
+    expect(updated.product.macros).toEqual({
+      kcal: 120,
+      protein: 23.6,
+      carb: 2.2,
+      fat: 1.8,
+    });
+
+    const brands = await service.getBrands();
+    expect(findExistingCatalogProduct(brands, 'Proteinocean', 'Whey Protein+')?.product.id).toBe(
+      whey.id
+    );
+    expect(isStrictProductMatch('Protein Fusion 80', 'Whey Protein+', 'Proteinocean')).toBe(
+      false
+    );
+
+    // addBrandProduct duplicate protection remains intact on the edited product
+    const dup = await service.addBrandProduct({
+      brandName: 'protein ocean',
+      productName: 'whey protein+',
+      servingLabel: '1 ölçek (30g)',
+      macros: { kcal: 120, protein: 23.6, carb: 2.2, fat: 1.8 },
+    });
+    expect(dup.created).toBe(false);
+    expect(dup.product.id).toBe(whey.id);
+  });
+
+  it('moves a product to another existing brand and to a brand-new pinned brand', async () => {
+    const hiq = await service.addBrandProduct({
+      brandName: 'HIQ',
+      productName: 'Smash Pro',
+      servingLabel: '1 ölçek (15g)',
+      macros: { kcal: 40, protein: 0, carb: 10, fat: 0 },
+    });
+
+    // Move Omega-3 from Proteinocean to existing HIQ (case/spacing insensitive)
+    const movedExisting = await service.updateBrandProduct({
+      sourceBrandId: 'brand_proteinocean',
+      productId: 'prod_po_omega3',
+      brandName: '  hiq  ',
+      productName: 'Omega-3 Ultra',
+      servingLabel: '2 kapsül',
+      defaultAmount: 1,
+      macros: { kcal: 20, protein: 0, carb: 0, fat: 2 },
+    });
+    expect(movedExisting.brand.id).toBe(hiq.brand.id);
+    expect(movedExisting.product.id).toBe('prod_po_omega3');
+    expect(movedExisting.product.brandId).toBe(hiq.brand.id);
+
+    let allBrands = await service.getBrands();
+    expect(
+      allBrands.find((b) => b.id === 'brand_proteinocean')?.products.some((p) => p.id === 'prod_po_omega3')
+    ).toBe(false);
+    expect(
+      allBrands.find((b) => b.id === hiq.brand.id)?.products.some((p) => p.id === 'prod_po_omega3')
+    ).toBe(true);
+
+    // Move Pirinç Unu to a brand-new brand (created & pinned)
+    const movedNew = await service.updateBrandProduct({
+      sourceBrandId: 'brand_proteinocean',
+      productId: 'prod_po_rice_flour',
+      brandName: 'Bigjoy',
+      productName: 'Pirinç Unu',
+      servingLabel: '50g',
+      defaultAmount: 1,
+      macros: { kcal: 185, protein: 3.8, carb: 41, fat: 0.6 },
+    });
+    expect(movedNew.brand.name).toBe('Bigjoy');
+    expect(movedNew.brand.isPinned).toBe(true);
+    expect(movedNew.brand.shortTag).toBe('BI');
+    expect(movedNew.product.id).toBe('prod_po_rice_flour');
+    expect(movedNew.product.brandId).toBe(movedNew.brand.id);
+
+    allBrands = await service.getBrands();
+    expect(
+      allBrands.find((b) => b.id === 'brand_proteinocean')?.products.some((p) => p.id === 'prod_po_rice_flour')
+    ).toBe(false);
+    expect(allBrands.find((b) => b.name === 'Bigjoy')?.products).toHaveLength(1);
+  });
+
+  it('rejects duplicate or synonym collisions in same or target brand without mutating storage', async () => {
+    await service.addBrandProduct({
+      brandName: 'Proteinocean',
+      productName: 'Kolajen',
+      servingLabel: '1 ölçek (10g)',
+      macros: { kcal: 36, protein: 9, carb: 0, fat: 0 },
+    });
+    const bigjoy = await service.addBrandProduct({
+      brandName: 'Bigjoy',
+      productName: 'Collagen',
+      servingLabel: '1 ölçek (10g)',
+      macros: { kcal: 35, protein: 9, carb: 0, fat: 0 },
+    });
+
+    const beforeSnapshot = await service.getBrands();
+
+    // Same-brand collision: renaming Creatine to "Whey" collides with "Whey Protein"
+    await expect(
+      service.updateBrandProduct({
+        sourceBrandId: 'brand_proteinocean',
+        productId: 'prod_po_creatine',
+        brandName: 'Proteinocean',
+        productName: 'Whey',
+        servingLabel: '1 ölçek (5g)',
+        macros: { kcal: 0, protein: 0, carb: 0, fat: 0 },
+      })
+    ).rejects.toThrow();
+
+    // Cross-brand synonym collision: moving Creatine as "Kolajen" into Bigjoy ("Collagen")
+    await expect(
+      service.updateBrandProduct({
+        sourceBrandId: 'brand_proteinocean',
+        productId: 'prod_po_creatine',
+        brandName: bigjoy.brand.name,
+        productName: 'Kolajen',
+        servingLabel: '1 ölçek (10g)',
+        macros: { kcal: 36, protein: 9, carb: 0, fat: 0 },
+      })
+    ).rejects.toThrow();
+
+    // Invalid defaultAmount or blank serving label
+    await expect(
+      service.updateBrandProduct({
+        sourceBrandId: 'brand_proteinocean',
+        productId: 'prod_po_creatine',
+        brandName: 'Proteinocean',
+        productName: 'Creatine Monohydrate',
+        servingLabel: '1 ölçek (5g)',
+        defaultAmount: 0,
+        macros: { kcal: 0, protein: 0, carb: 0, fat: 0 },
+      })
+    ).rejects.toThrow();
+
+    expect(await service.getBrands()).toEqual(beforeSnapshot);
   });
 });

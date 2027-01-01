@@ -163,7 +163,7 @@ export function SupplementPickerSheet({
     <AnimatePresence>
       {open ? (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-hidden overscroll-none"
           role="dialog"
           aria-modal="true"
           aria-label="Supplement seçici"
@@ -184,12 +184,12 @@ export function SupplementPickerSheet({
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-            className="relative z-10 flex max-h-[88dvh] w-full max-w-lg flex-col rounded-t-3xl border border-white/[0.1] bg-[#121216] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            className="relative z-10 flex max-h-[88dvh] min-h-0 w-full max-w-lg flex-col overflow-x-clip rounded-t-3xl border border-white/[0.1] bg-[#121216] pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
-            <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-white/15" aria-hidden="true" />
+            <div className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-white/15" aria-hidden="true" />
 
             {/* Header */}
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3">
+            <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
                 {selectedBrand ? (
                   <button
@@ -220,7 +220,7 @@ export function SupplementPickerSheet({
             </div>
 
             {/* Body */}
-            <div className="flex-1 overflow-y-auto px-4 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto overflow-x-clip overscroll-y-contain px-4 py-4 touch-pan-y [-webkit-overflow-scrolling:touch]">
               {!selectedBrand ? (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -291,8 +291,8 @@ export function SupplementPickerSheet({
                       onSubmit={handleSaveBrand}
                       className="space-y-3 rounded-2xl border border-white/[0.1] bg-[#18181d] p-3.5"
                     >
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="col-span-2">
+                      <div className="grid min-w-0 grid-cols-3 gap-2">
+                        <div className="col-span-2 min-w-0">
                           <label className="mb-1 block text-xs font-medium text-zinc-300">
                             Marka Adı
                           </label>
@@ -301,10 +301,10 @@ export function SupplementPickerSheet({
                             value={brandName}
                             onChange={(e) => setBrandName(e.target.value)}
                             placeholder="Örn: Bigjoy, HIQ"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-medium text-zinc-300">
                             Kısaltma
                           </label>
@@ -314,7 +314,7 @@ export function SupplementPickerSheet({
                             value={brandTag}
                             onChange={(e) => setBrandTag(e.target.value)}
                             placeholder="BJ"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm uppercase text-zinc-100 placeholder:text-zinc-500"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm uppercase text-zinc-100 placeholder:text-zinc-500"
                           />
                         </div>
                       </div>
@@ -344,11 +344,11 @@ export function SupplementPickerSheet({
                   )}
                 </div>
               ) : (
-                <div className="space-y-4">
+                <div className="min-w-0 space-y-4">
                   {/* Target meal category selector */}
                   <div>
                     <p className="mb-2 text-xs font-medium text-zinc-400">Eklenecek Öğün</p>
-                    <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+                    <div className="flex flex-wrap gap-1.5">
                       {MEAL_CATEGORIES.map((cat) => (
                         <button
                           key={cat}
@@ -486,8 +486,8 @@ export function SupplementPickerSheet({
                       onSubmit={handleSaveProduct}
                       className="space-y-3 rounded-2xl border border-white/[0.1] bg-[#18181d] p-3.5"
                     >
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="col-span-2">
+                      <div className="grid min-w-0 grid-cols-2 gap-2">
+                        <div className="col-span-2 min-w-0">
                           <label className="mb-1 block text-xs font-medium text-zinc-300">
                             Ürün Adı
                           </label>
@@ -496,10 +496,10 @@ export function SupplementPickerSheet({
                             value={prodName}
                             onChange={(e) => setProdName(e.target.value)}
                             placeholder="Örn: Whey Isolate"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
                           />
                         </div>
-                        <div className="col-span-2">
+                        <div className="col-span-2 min-w-0">
                           <label className="mb-1 block text-xs font-medium text-zinc-300">
                             1 Servis Etiketi
                           </label>
@@ -508,10 +508,10 @@ export function SupplementPickerSheet({
                             value={prodServing}
                             onChange={(e) => setProdServing(e.target.value)}
                             placeholder="Örn: 1 ölçek (30g)"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-medium text-zinc-300">
                             Kalori (kcal)
                           </label>
@@ -522,10 +522,10 @@ export function SupplementPickerSheet({
                             value={prodKcal}
                             onChange={(e) => setProdKcal(e.target.value)}
                             placeholder="0"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-medium text-sky-300">
                             Protein (g)
                           </label>
@@ -536,10 +536,10 @@ export function SupplementPickerSheet({
                             value={prodProtein}
                             onChange={(e) => setProdProtein(e.target.value)}
                             placeholder="0"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-medium text-amber-300">
                             Karbonhidrat (g)
                           </label>
@@ -550,10 +550,10 @@ export function SupplementPickerSheet({
                             value={prodCarb}
                             onChange={(e) => setProdCarb(e.target.value)}
                             placeholder="0"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="mb-1 block text-xs font-medium text-rose-300">
                             Yağ (g)
                           </label>
@@ -564,7 +564,7 @@ export function SupplementPickerSheet({
                             value={prodFat}
                             onChange={(e) => setProdFat(e.target.value)}
                             placeholder="0"
-                            className="h-10 w-full rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
+                            className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#0f0f13] px-3 text-sm text-zinc-100 tabular-nums"
                           />
                         </div>
                       </div>
