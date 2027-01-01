@@ -323,5 +323,106 @@ describe('7-day empty-day math and deterministic recommendations', () => {
     expect(analytics.measurementSummary.waist.latest).toBe(86.0);
     expect(analytics.measurementSummary.waist.delta).toBe(-1);
     expect(analytics.measurementSummary.latestExtras.armCm).toBe(40);
+    expect(analytics.measurementSummary.latestDate).toBe('2026-12-30');
+    expect(analytics.measurementSummary.missingFields).toEqual([]);
+    expect(analytics.measurementSummary.latestEntryMissingFields).toEqual([]);
+  });
+
+  it('builds workoutOverview highlight, bodyweight 0 kg rep trends, trainingContext warnings/tips, and missing measurement info', () => {
+    const bwWorkouts = [
+      makeWorkout('2026-12-28', 'Calisthenics', [
+        { exercise: 'Şınav', weightKg: 0, reps: 15 },
+        { exercise: 'Şınav', weightKg: 0, reps: 15 },
+      ]),
+      makeWorkout('2026-12-31', 'Calisthenics', [
+        { exercise: 'Şınav', weightKg: 0, reps: 20 },
+        { exercise: 'Şınav', weightKg: 0, reps: 16 },
+        { exercise: 'Şınav', weightKg: 0, reps: 14 },
+      ]),
+    ];
+
+    const noMealSummary = buildSevenDayNutritionSummary({
+      endDate: '2027-01-01',
+      entries: [],
+      baseGoals: BASE_GOALS,
+      workouts: bwWorkouts,
+      dayModes: { '2027-01-01': 'training' },
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+
+    const measurements: BodyMeasurement[] = [
+      { id: 'meas_2026-12-25', date: '2026-12-25', weightKg: 82.0, waistCm: 86.0 },
+      { id: 'meas_2026-12-30', date: '2026-12-30', weightKg: 81.4 }, // waist missing on latest entry
+    ];
+
+    const bwAnalytics = buildHevyAndMeasurementAnalytics(bwWorkouts, measurements, noMealSummary);
+
+    expect(bwAnalytics.workoutOverview.latestSession?.title).toBe('Calisthenics');
+    expect(bwAnalytics.workoutOverview.latestSession?.date).toBe('2026-12-31');
+    // 2 Hevy days + 1 manual override today = 3 training days in last 7
+    expect(bwAnalytics.workoutOverview.trainingDaysLast7).toBe(3);
+    expect(bwAnalytics.workoutOverview.hevySessionsLast7).toBe(2);
+    expect(bwAnalytics.workoutOverview.highlight?.isBodyweightOnly).toBe(true);
+    expect(bwAnalytics.workoutOverview.highlight?.deltaPercent).toBe(67); // (50 - 30) / 30 = 67%
+
+    const pushup = bwAnalytics.exerciseTrends[0]!;
+    expect(pushup.isBodyweightOnly).toBe(true);
+    expect(pushup.maxReps).toBe(20);
+    expect(pushup.latestTotalReps).toBe(50);
+    expect(pushup.latestSetCount).toBe(3);
+    expect(pushup.repsDeltaPercent).toBe(67);
+
+    expect(bwAnalytics.trainingContext.volumeTrendDeltaPercent).toBe(50); // 3 sets vs 2 sets
+    expect(bwAnalytics.trainingContext.volumeTrendHeadline).toContain('artışta');
+    expect(bwAnalytics.trainingContext.nutritionContextSeverity).toBe('warning');
+    expect(bwAnalytics.trainingContext.nutritionContextMessage).toContain('beslenme kaydı eksik');
+    expect(bwAnalytics.trainingContext.exportReminder).toBe(
+      'Haftada 1 veya 2–4 haftada 1 toplu aktarım yeterli'
+    );
+
+    expect(bwAnalytics.measurementSummary.latestDate).toBe('2026-12-30');
+    expect(bwAnalytics.measurementSummary.missingFields).toEqual([]);
+    expect(bwAnalytics.measurementSummary.latestEntryMissingFields).toEqual(['bel']);
+  });
+
+  it('reports rising/falling/steady volume trends and protein/carb compliance on logged training days', () => {
+    const weightedWorkouts = [
+      makeWorkout('2026-12-26', 'Push', [{ exercise: 'Bench', weightKg: 80, reps: 10 }]), // 800
+      makeWorkout('2026-12-30', 'Push', [{ exercise: 'Bench', weightKg: 100, reps: 10 }]), // 1000 (+25%)
+    ];
+    const strongMeals = [makeMeal('2026-12-30', 2600, 165, 300, 72)];
+    const strongSummary = buildSevenDayNutritionSummary({
+      endDate: '2027-01-01',
+      entries: strongMeals,
+      baseGoals: BASE_GOALS,
+      workouts: weightedWorkouts,
+      dayModes: {},
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+    const strongAnalytics = buildHevyAndMeasurementAnalytics(weightedWorkouts, [], strongSummary);
+    expect(strongAnalytics.trainingContext.volumeTrendDeltaPercent).toBe(25);
+    expect(strongAnalytics.trainingContext.volumeTrendHeadline).toContain('yükselişte');
+    expect(strongAnalytics.trainingContext.nutritionContextSeverity).toBe('positive');
+    expect(strongAnalytics.trainingContext.nutritionContextMessage).toContain('uyumu güçlü');
+
+    const fallingWorkouts = [
+      makeWorkout('2026-12-26', 'Push', [{ exercise: 'Bench', weightKg: 100, reps: 10 }]), // 1000
+      makeWorkout('2026-12-30', 'Push', [{ exercise: 'Bench', weightKg: 80, reps: 10 }]), // 800 (-20%)
+    ];
+    const lowCarbMeals = [makeMeal('2026-12-30', 2100, 165, 180, 70)];
+    const lowCarbSummary = buildSevenDayNutritionSummary({
+      endDate: '2027-01-01',
+      entries: lowCarbMeals,
+      baseGoals: BASE_GOALS,
+      workouts: fallingWorkouts,
+      dayModes: {},
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+    const fallingAnalytics = buildHevyAndMeasurementAnalytics(fallingWorkouts, [], lowCarbSummary);
+    expect(fallingAnalytics.trainingContext.volumeTrendDeltaPercent).toBe(-20);
+    expect(fallingAnalytics.trainingContext.volumeTrendHeadline).toContain('düşüşte');
+    expect(fallingAnalytics.trainingContext.nutritionContextMessage).toContain('karbonhidrat');
+    expect(fallingAnalytics.trainingContext.nutritionContextMessage).toContain('altında');
+    expect(fallingAnalytics.trainingContext.actionTips.length).toBeGreaterThanOrEqual(1);
   });
 });

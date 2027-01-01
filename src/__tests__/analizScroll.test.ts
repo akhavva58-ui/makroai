@@ -132,8 +132,23 @@ describe('AnalizPageClient mobile scroll architecture and tabs', () => {
     );
     expect(genelHtml).toContain('aria-label="Genel analiz"');
     expect(genelHtml).toContain('7 Günlük Özet');
+    expect(genelHtml).toContain('İdman Özeti');
+    expect(genelHtml).toContain('Bugünü İdman Günü İşaretle');
     expect(genelHtml).toContain('Yalnızca 5 gün kayıtlı');
     expect(genelHtml).not.toContain('overflow-hidden');
+
+    const genelTrainingOverrideHtml = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'genel',
+        initialData: {
+          ...SAMPLE_DATA,
+          dayModes: { '2027-01-01': 'training' },
+        },
+      })
+    );
+    expect(genelTrainingOverrideHtml).toContain('Bugün İdman Günü işaretli');
+    expect(genelTrainingOverrideHtml).toContain('Otomatik’e Dön');
+    expect(genelTrainingOverrideHtml).not.toContain('Bugünü İdman Günü İşaretle');
 
     const hevyPopulatedHtml = renderToStaticMarkup(
       React.createElement(AnalizPageClient, {
@@ -142,11 +157,77 @@ describe('AnalizPageClient mobile scroll architecture and tabs', () => {
       })
     );
     expect(hevyPopulatedHtml).toContain('aria-label="Hevy ve ölçüm analizi"');
+    expect(hevyPopulatedHtml).toContain('Son İdman + Beslenme Bağlamı &amp; Öneriler');
+    expect(hevyPopulatedHtml).toContain(
+      'Haftada 1 veya 2–4 haftada 1 toplu aktarım yeterli'
+    );
     expect(hevyPopulatedHtml).toContain('İdman / Dinlenme Günü Kırılımı (7 Gün)');
     expect(hevyPopulatedHtml).toContain('Bench Press');
     expect(hevyPopulatedHtml).toContain('Güncel Kilo');
     expect(hevyPopulatedHtml).toContain('Bel Çevresi');
+    expect(hevyPopulatedHtml).toContain('30 Ara 2026');
     expect(hevyPopulatedHtml).not.toContain('overflow-hidden');
+
+    // Bodyweight 0 kg exercise must not display "e1RM 0 kg"; missing training-day meals warning & missing waist field
+    const hevyEdgeHtml = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'hevy',
+        initialData: {
+          todayDate: '2027-01-01',
+          entries: [],
+          workouts: [
+            {
+              id: 'wk_2026-12-31_bw',
+              date: '2026-12-31',
+              title: 'Vücut Ağırlığı',
+              sets: [
+                {
+                  id: 's1',
+                  exerciseName: 'Şınav',
+                  setIndex: 1,
+                  setType: 'normal',
+                  weightKg: 0,
+                  reps: 15,
+                  volumeKg: 0,
+                },
+                {
+                  id: 's2',
+                  exerciseName: 'Şınav',
+                  setIndex: 2,
+                  setType: 'normal',
+                  weightKg: 0,
+                  reps: 12,
+                  volumeKg: 0,
+                },
+              ],
+              totalVolumeKg: 0,
+              totalSets: 2,
+              exerciseCount: 1,
+            },
+          ],
+          measurements: [
+            {
+              id: 'meas_2026-12-28',
+              date: '2026-12-28',
+              weightKg: 81.5,
+            },
+          ],
+        },
+      })
+    );
+    expect(hevyEdgeHtml).toContain('Son İdman + Beslenme Bağlamı &amp; Öneriler');
+    expect(hevyEdgeHtml).toContain('beslenme kaydı eksik');
+    expect(hevyEdgeHtml).toContain('Vücut ağırlığı · En iyi set: 15 tekrar');
+    expect(hevyEdgeHtml).toContain('Son seans: 2 set · 27 tekrar');
+    expect(hevyEdgeHtml).not.toContain('e1RM 0 kg');
+    expect(hevyEdgeHtml).not.toContain('Son hacim: 0 kg');
+    expect(hevyEdgeHtml).toContain('28 Ara 2026');
+    expect(hevyEdgeHtml).toContain('Bel çevresi kaydı eksik');
+    expect(hevyEdgeHtml).toContain('overflow-x-clip');
+    expect(hevyEdgeHtml).toContain('touch-pan-y');
+    expect(hevyEdgeHtml).toContain('min-w-0');
+    expect(hevyEdgeHtml).not.toContain('overflow-hidden');
+    expect(hevyEdgeHtml).not.toContain('h-screen');
 
     const hevyEmptyHtml = renderToStaticMarkup(
       React.createElement(AnalizPageClient, {
@@ -161,6 +242,9 @@ describe('AnalizPageClient mobile scroll architecture and tabs', () => {
     );
     expect(hevyEmptyHtml).toContain('Henüz Hevy veya ölçüm verisi yok');
     expect(hevyEmptyHtml).toContain('href="/ayarlar#hevy-import"');
+    expect(hevyEmptyHtml).toContain(
+      'Haftada 1 veya 2–4 haftada 1 toplu aktarım yeterli'
+    );
     expect(hevyEmptyHtml).not.toContain('overflow-hidden');
   });
 });

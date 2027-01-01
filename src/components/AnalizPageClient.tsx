@@ -11,6 +11,7 @@ import {
   Dumbbell,
   Info,
   Moon,
+  RotateCcw,
   Scale,
   Settings,
   TrendingDown,
@@ -33,6 +34,7 @@ import {
   buildAnalyticsRecommendations,
   buildHevyAndMeasurementAnalytics,
   buildSevenDayNutritionSummary,
+  EXPORT_REMINDER_TEXT,
 } from '@/utils/analytics';
 import {
   formatTurkishDateLabel,
@@ -79,6 +81,11 @@ const SHORT_TR_DAYS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
 function formatShortDay(dateStr: string): string {
   const dt = parseLocalDateString(dateStr);
   return `${dt.getDate()} ${SHORT_TR_MONTHS[dt.getMonth()] ?? ''}`;
+}
+
+function formatDateWithYear(dateStr: string): string {
+  const dt = parseLocalDateString(dateStr);
+  return `${dt.getDate()} ${SHORT_TR_MONTHS[dt.getMonth()] ?? ''} ${dt.getFullYear()}`;
 }
 
 function formatAxisDay(dateStr: string): string {
@@ -526,6 +533,103 @@ export function AnalizPageClient({
               ) : null}
             </section>
 
+            {/* Compact İdman Özeti card */}
+            {(() => {
+              const { latestSession, trainingDaysLast7, highlight } =
+                hevyAnalytics.workoutOverview;
+              const todayGoalInfo = summary.days[summary.days.length - 1]?.goalInfo;
+              const isManualTraining = todayGoalInfo?.preference === 'training';
+              const isManualRest = todayGoalInfo?.preference === 'rest';
+
+              return (
+                <section
+                  aria-label="İdman özeti"
+                  className="min-h-0 min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4 touch-pan-y"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-400">
+                        <Dumbbell className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <h2 className="text-sm font-semibold text-zinc-100">İdman Özeti</h2>
+                    </div>
+                    <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums">
+                      Son 7g: {trainingDaysLast7} idman
+                    </span>
+                  </div>
+
+                  <div className="mt-3 space-y-1.5 text-xs">
+                    {latestSession ? (
+                      <p className="min-w-0 text-zinc-200 tabular-nums">
+                        <span className="font-semibold text-zinc-100">
+                          {latestSession.title}
+                        </span>{' '}
+                        <span className="text-zinc-400">
+                          · {formatDateWithYear(latestSession.date)}
+                          {latestSession.totalVolumeKg > 0
+                            ? ` · ${formatMacroNumber(latestSession.totalVolumeKg, 0)} kg`
+                            : ` · ${latestSession.totalSets} set`}
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-zinc-400">
+                        Henüz Hevy antrenmanı içe aktarılmadı.
+                      </p>
+                    )}
+
+                    {highlight ? (
+                      <p className="min-w-0 text-[11px] leading-snug text-emerald-300/90 tabular-nums">
+                        Öne çıkan: {highlight.label}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3">
+                    {isManualTraining ? (
+                      <>
+                        <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-[11px] font-semibold text-emerald-300 tabular-nums">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Bugün İdman Günü işaretli</span>
+                          {todayGoalInfo && todayGoalInfo.shiftAppliedKcal > 0
+                            ? ` (+${formatMacroNumber(todayGoalInfo.shiftAppliedKcal, 0)} kcal)`
+                            : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleChangeDayMode(todayDate, 'auto')}
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-white/[0.1] bg-[#18181d] px-2.5 text-[11px] font-semibold text-zinc-200 transition-colors hover:bg-white/[0.08]"
+                        >
+                          <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>Otomatik’e Dön</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleChangeDayMode(todayDate, 'training')}
+                          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 active:scale-[0.98]"
+                        >
+                          <Dumbbell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Bugünü İdman Günü İşaretle</span>
+                        </button>
+                        {isManualRest ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeDayMode(todayDate, 'auto')}
+                            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-white/[0.1] bg-[#18181d] px-2.5 text-[11px] font-semibold text-zinc-200 transition-colors hover:bg-white/[0.08]"
+                          >
+                            <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            <span>Otomatik’e Dön</span>
+                          </button>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* Deterministic recommendations */}
             <section className="min-h-0 min-w-0 space-y-2.5 overflow-x-clip touch-pan-y">
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
@@ -757,6 +861,7 @@ export function AnalizPageClient({
                   Hevy CSV ve <span className="text-zinc-200">ölçümler.xlsx</span>{' '}
                   dosyalarınızı cihazınızda (sunucuya göndermeden) içe aktarabilirsiniz.
                 </p>
+                <p className="mt-2 text-[11px] text-zinc-500">{EXPORT_REMINDER_TEXT}</p>
                 <Link
                   href="/ayarlar#hevy-import"
                   className="mt-5 inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
@@ -767,6 +872,92 @@ export function AnalizPageClient({
               </section>
             ) : (
               <>
+                {/* Top Card: Son İdman + Beslenme Bağlamı & Öneriler */}
+                {(() => {
+                  const ctx = hevyAnalytics.trainingContext;
+                  const ctxTone =
+                    ctx.nutritionContextSeverity === 'positive'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.07] text-emerald-200'
+                      : ctx.nutritionContextSeverity === 'warning'
+                        ? 'border-amber-500/30 bg-amber-500/[0.07] text-amber-200'
+                        : 'border-sky-500/25 bg-sky-500/[0.07] text-sky-200';
+                  const CtxIcon =
+                    ctx.nutritionContextSeverity === 'positive'
+                      ? CheckCircle2
+                      : ctx.nutritionContextSeverity === 'warning'
+                        ? AlertTriangle
+                        : Info;
+
+                  return (
+                    <section
+                      aria-label="Son idman ve beslenme bağlamı"
+                      className="min-h-0 min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4 touch-pan-y"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h2 className="min-w-0 flex-1 text-sm font-semibold text-zinc-100">
+                          Son İdman + Beslenme Bağlamı & Öneriler
+                        </h2>
+                        {ctx.volumeTrendDeltaPercent !== null ? (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                              ctx.volumeTrendDeltaPercent >= 0
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {ctx.volumeTrendDeltaPercent >= 0 ? (
+                              <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {ctx.volumeTrendDeltaPercent > 0
+                              ? `+%${ctx.volumeTrendDeltaPercent}`
+                              : `%${ctx.volumeTrendDeltaPercent}`}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <p className="mt-2 text-xs leading-relaxed text-zinc-200 tabular-nums">
+                        {ctx.volumeTrendHeadline}
+                      </p>
+
+                      {ctx.recentAvgSets !== null ? (
+                        <p className="mt-1 text-[11px] text-zinc-400 tabular-nums">
+                          Ort. {formatMacroNumber(ctx.recentAvgSets, 1)} set
+                          {ctx.recentAvgVolumeKg !== null && ctx.recentAvgVolumeKg > 0
+                            ? ` · ${formatMacroNumber(ctx.recentAvgVolumeKg, 0)} kg hacim / antrenman`
+                            : ''}
+                        </p>
+                      ) : null}
+
+                      <div
+                        className={`mt-3 flex min-w-0 items-start gap-2 rounded-2xl border p-3 text-xs leading-relaxed ${ctxTone}`}
+                      >
+                        <CtxIcon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                        <p className="min-w-0 flex-1">{ctx.nutritionContextMessage}</p>
+                      </div>
+
+                      {ctx.actionTips.length > 0 ? (
+                        <ul className="mt-2.5 space-y-1.5 text-[11px] leading-snug text-zinc-300">
+                          {ctx.actionTips.map((tip) => (
+                            <li key={tip} className="flex min-w-0 items-start gap-2">
+                              <span
+                                aria-hidden="true"
+                                className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                              />
+                              <span className="min-w-0 flex-1">{tip}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+
+                      <p className="mt-3 border-t border-white/[0.06] pt-2.5 text-[11px] text-zinc-400">
+                        {ctx.exportReminder}
+                      </p>
+                    </section>
+                  );
+                })()}
+
                 {/* Training vs Rest Day Split */}
                 <section className="min-h-0 min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4 touch-pan-y">
                   <h2 className="text-sm font-semibold text-zinc-100">
@@ -828,7 +1019,14 @@ export function AnalizPageClient({
                       Temel Hareket Hacim & PR Trendi
                     </h2>
                     {hevyAnalytics.exerciseTrends.map((trend) => {
-                      const delta = trend.volumeDeltaPercent;
+                      const delta = trend.isBodyweightOnly
+                        ? trend.repsDeltaPercent
+                        : trend.volumeDeltaPercent;
+                      const chartPoints = trend.points.map((p) => ({
+                        date: p.date,
+                        value: trend.isBodyweightOnly ? p.totalReps : p.volumeKg,
+                      }));
+
                       return (
                         <article
                           key={trend.key}
@@ -840,8 +1038,11 @@ export function AnalizPageClient({
                                 {trend.exerciseName}
                               </h3>
                               <p className="mt-0.5 text-[11px] text-zinc-400 tabular-nums">
-                                PR: {formatMacroNumber(trend.prWeightKg, 1)} kg ×{' '}
-                                {trend.prReps} · e1RM {formatMacroNumber(trend.bestE1RmKg, 1)} kg
+                                {trend.isBodyweightOnly
+                                  ? trend.maxReps > 0
+                                    ? `Vücut ağırlığı · En iyi set: ${trend.maxReps} tekrar`
+                                    : `${trend.sessionCount} seans · ${trend.latestSetCount} set`
+                                  : `PR: ${formatMacroNumber(trend.prWeightKg, 1)} kg × ${trend.prReps} · e1RM ${formatMacroNumber(trend.bestE1RmKg, 1)} kg`}
                               </p>
                             </div>
                             {delta !== null ? (
@@ -868,18 +1069,23 @@ export function AnalizPageClient({
 
                           <div className="mt-2.5">
                             <MiniSparklineSvg
-                              points={trend.points.map((p) => ({
-                                date: p.date,
-                                value: p.volumeKg,
-                              }))}
-                              ariaLabel={`${trend.exerciseName} hacim trendi`}
+                              points={chartPoints}
+                              ariaLabel={
+                                trend.isBodyweightOnly
+                                  ? `${trend.exerciseName} tekrar trendi`
+                                  : `${trend.exerciseName} hacim trendi`
+                              }
                               strokeColor="#10b981"
                               fillColor="rgba(16, 185, 129, 0.14)"
                               height={52}
                             />
                           </div>
                           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400 tabular-nums">
-                            <span>Son hacim: {formatMacroNumber(trend.latestVolumeKg, 0)} kg</span>
+                            <span>
+                              {trend.isBodyweightOnly
+                                ? `Son seans: ${trend.latestSetCount} set · ${trend.latestTotalReps} tekrar`
+                                : `Son hacim: ${formatMacroNumber(trend.latestVolumeKg, 0)} kg`}
+                            </span>
                             <span>{trend.sessionCount} antrenman</span>
                           </div>
                         </article>
@@ -891,12 +1097,31 @@ export function AnalizPageClient({
                 {/* Weight & Waist Summary */}
                 {hevyAnalytics.hasMeasurements ? (
                   <section className="min-h-0 min-w-0 space-y-2.5 overflow-x-clip touch-pan-y">
-                    <div className="flex items-center gap-2 px-1">
-                      <Scale className="h-4 w-4 text-sky-300" aria-hidden="true" />
-                      <h2 className="text-sm font-semibold text-zinc-100">
-                        Kilo & Bel Çevresi Özeti
-                      </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <div className="flex items-center gap-2">
+                        <Scale className="h-4 w-4 text-sky-300" aria-hidden="true" />
+                        <h2 className="text-sm font-semibold text-zinc-100">
+                          Kilo & Bel Çevresi Özeti
+                        </h2>
+                      </div>
+                      {hevyAnalytics.measurementSummary.latestDate ? (
+                        <span className="text-[11px] text-zinc-400 tabular-nums">
+                          Son kayıt: {formatDateWithYear(hevyAnalytics.measurementSummary.latestDate)}
+                        </span>
+                      ) : null}
                     </div>
+
+                    {hevyAnalytics.measurementSummary.missingFields.length === 0 &&
+                    hevyAnalytics.measurementSummary.latestEntryMissingFields.length > 0 &&
+                    hevyAnalytics.measurementSummary.latestDate ? (
+                      <p className="px-1 text-[11px] text-amber-300/90 tabular-nums">
+                        Son kayıtta ({formatDateWithYear(hevyAnalytics.measurementSummary.latestDate)}) eksik alan:{' '}
+                        {hevyAnalytics.measurementSummary.latestEntryMissingFields
+                          .map((f) => (f === 'kilo' ? 'kilo' : 'bel çevresi'))
+                          .join(', ')}
+                        .
+                      </p>
+                    ) : null}
 
                     {hevyAnalytics.measurementSummary.weight.latest !== null ? (
                       <article className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#121216] p-3.5 touch-pan-y">
@@ -910,6 +1135,11 @@ export function AnalizPageClient({
                               )}{' '}
                               <span className="text-xs font-medium text-zinc-400">kg</span>
                             </p>
+                            {hevyAnalytics.measurementSummary.weight.latestDate ? (
+                              <p className="mt-0.5 text-[10px] text-zinc-500 tabular-nums">
+                                Son kayıt: {formatDateWithYear(hevyAnalytics.measurementSummary.weight.latestDate)}
+                              </p>
+                            ) : null}
                           </div>
                           {hevyAnalytics.measurementSummary.weight.delta !== null ? (
                             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300 tabular-nums">
@@ -939,7 +1169,14 @@ export function AnalizPageClient({
                           </span>
                         </div>
                       </article>
-                    ) : null}
+                    ) : (
+                      <article className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-dashed border-white/[0.12] bg-[#101014] px-3.5 py-3 touch-pan-y">
+                        <p className="text-xs font-medium text-zinc-300">Kilo kaydı eksik</p>
+                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                          Ölçümler dosyasında kilo sütunu bulunamadı.
+                        </p>
+                      </article>
+                    )}
 
                     {hevyAnalytics.measurementSummary.waist.latest !== null ? (
                       <article className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#121216] p-3.5 touch-pan-y">
@@ -953,6 +1190,11 @@ export function AnalizPageClient({
                               )}{' '}
                               <span className="text-xs font-medium text-zinc-400">cm</span>
                             </p>
+                            {hevyAnalytics.measurementSummary.waist.latestDate ? (
+                              <p className="mt-0.5 text-[10px] text-zinc-500 tabular-nums">
+                                Son kayıt: {formatDateWithYear(hevyAnalytics.measurementSummary.waist.latestDate)}
+                              </p>
+                            ) : null}
                           </div>
                           {hevyAnalytics.measurementSummary.waist.delta !== null ? (
                             <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
@@ -982,7 +1224,14 @@ export function AnalizPageClient({
                           </span>
                         </div>
                       </article>
-                    ) : null}
+                    ) : (
+                      <article className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-dashed border-white/[0.12] bg-[#101014] px-3.5 py-3 touch-pan-y">
+                        <p className="text-xs font-medium text-zinc-300">Bel çevresi kaydı eksik</p>
+                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                          Ölçümler dosyasında bel sütunu bulunamadı.
+                        </p>
+                      </article>
+                    )}
 
                     {extraEntries.length > 0 ? (
                       <div className="flex flex-wrap gap-2">
