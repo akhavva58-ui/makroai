@@ -11,6 +11,7 @@ import { MealCard } from '@/components/MealCard';
 import { QuickFavorites } from '@/components/QuickFavorites';
 import { SupplementPickerSheet } from '@/components/SupplementPickerSheet';
 import { ToastViewport, type ToastMessage } from '@/components/ToastViewport';
+import { WeeklySummaryCard } from '@/components/WeeklySummaryCard';
 import { DEFAULT_GOALS, storageService } from '@/services/storageService';
 import {
   MEAL_CATEGORY_LABELS,
@@ -23,11 +24,22 @@ import {
   type ParseMealDraft,
   type SupplementBrand,
 } from '@/types/nutrition';
+import type {
+  DayModeMap,
+  DayModePreference,
+  GoalShiftConfig,
+  WorkoutSession,
+} from '@/types/phase2';
+import { buildSevenDayNutritionSummary } from '@/utils/analytics';
 import {
   getDefaultMealCategoryForHour,
   getLocalDateString,
   shiftLocalDate,
 } from '@/utils/date';
+import {
+  DEFAULT_GOAL_SHIFT_CONFIG,
+  resolveEffectiveDayGoal,
+} from '@/utils/goalShift';
 import {
   calculateItemsTotal,
   createId,
@@ -56,7 +68,13 @@ function HomePageContent() {
   const todayDate = useMemo(() => getLocalDateString(), []);
   const [selectedDate, setSelectedDate] = useState<string>(todayDate);
   const [goals, setGoals] = useState<DailyGoals>(DEFAULT_GOALS);
+  const [allEntries, setAllEntries] = useState<MealEntry[]>([]);
   const [entries, setEntries] = useState<MealEntry[]>([]);
+  const [workouts, setWorkouts] = useState<WorkoutSession[]>([]);
+  const [dayModes, setDayModes] = useState<DayModeMap>({});
+  const [goalShiftConfig, setGoalShiftConfig] = useState<GoalShiftConfig>(
+    DEFAULT_GOAL_SHIFT_CONFIG
+  );
   const [favorites, setFavorites] = useState<FavoriteMeal[]>([]);
   const [brands, setBrands] = useState<SupplementBrand[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,17 +139,35 @@ function HomePageContent() {
   const loadDayData = useCallback(
     async (dateStr: string) => {
       try {
-        const [loadedGoals, loadedEntries, loadedFavorites, loadedBrands] =
-          await Promise.all([
-            storageService.getGoals(),
-            storageService.getEntriesByDate(dateStr),
-            storageService.getFavorites(),
-            storageService.getBrands(),
-          ]);
+        const [
+          loadedGoals,
+          loadedAllEntries,
+          loadedFavorites,
+          loadedBrands,
+          loadedWorkouts,
+          loadedDayModes,
+          loadedShiftConfig,
+        ] = await Promise.all([
+          storageService.getGoals(),
+          storageService.getEntries(),
+          storageService.getFavorites(),
+          storageService.getBrands(),
+          storageService.getWorkouts(),
+          storageService.getDayModes(),
+          storageService.getGoalShiftConfig(),
+        ]);
         setGoals(loadedGoals);
-        setEntries(loadedEntries);
+        setAllEntries(loadedAllEntries);
+        setEntries(
+          loadedAllEntries
+            .filter((entry) => entry.date === dateStr)
+            .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+        );
         setFavorites(loadedFavorites);
         setBrands(loadedBrands);
+        setWorkouts(loadedWorkouts);
+        setDayModes(loadedDayModes);
+        setGoalShiftConfig(loadedShiftConfig);
       } catch {
         showToast('Veriler yüklenirken bir sorun oluştu.', { variant: 'error' });
       } finally {
@@ -158,6 +194,50 @@ function HomePageContent() {
   const dayTotals = useMemo(
     () => sumMacros(entries.map((entry) => entry.totalMacros)),
     [entries]
+  );
+
+  const dayGoalInfo = useMemo(
+    () =>
+      resolveEffectiveDayGoal(
+        selectedDate,
+        goals,
+        workouts,
+        dayModes,
+        goalShiftConfig
+      ),
+    [selectedDate, goals, workouts, dayModes, goalShiftConfig]
+  );
+
+  const weeklySummary = useMemo(
+    () =>
+      buildSevenDayNutritionSummary({
+        endDate: selectedDate,
+        entries: allEntries,
+        baseGoals: goals,
+        workouts,
+        dayModes,
+        goalShiftConfig,
+      }),
+    [selectedDate, allEntries, goals, workouts, dayModes, goalShiftConfig]
+  );
+
+  const handleChangeDayMode = useCallback(
+    async (mode: DayModePreference) => {
+      try {
+        const nextModes = await storageService.setDayMode(selectedDate, mode);
+        setDayModes(nextModes);
+        const modeText =
+          mode === 'training'
+            ? 'İdman günü'
+            : mode === 'rest'
+              ? 'Dinlenme günü'
+              : 'Otomatik';
+        showToast(`Gün modu: ${modeText}`, { variant: 'info' });
+      } catch {
+        showToast('Gün modu güncellenemedi.', { variant: 'error' });
+      }
+    },
+    [selectedDate, showToast]
   );
 
   const handleParseMeal = async () => {
@@ -578,7 +658,7 @@ function HomePageContent() {
   };
 
   return (
-    <div className="min-h-dvh overflow-x-clip bg-[#09090b] text-zinc-100 touch-pan-y">
+    <div className="min-h-dvh overflow-x-clip overscroll-y-contain bg-[#09090b] text-zinc-100 touch-pan-y">
       <ToastViewport toasts={toasts} onDismiss={dismissToast} />
 
       <div className="mx-auto flex min-h-dvh w-full max-w-lg min-w-0 flex-col pb-40">
@@ -590,7 +670,14 @@ function HomePageContent() {
           onNextDay={() => setSelectedDate((prev) => shiftLocalDate(prev, 1))}
         />
 
-        <DailySummary totals={dayTotals} goals={goals} />
+        <DailySummary
+          totals={dayTotals}
+          goals={dayGoalInfo.effectiveGoals}
+          dayGoalInfo={dayGoalInfo}
+          onChangeDayMode={(mode) => void handleChangeDayMode(mode)}
+        />
+
+        <WeeklySummaryCard summary={weeklySummary} />
 
         <QuickFavorites
           favorites={favorites}

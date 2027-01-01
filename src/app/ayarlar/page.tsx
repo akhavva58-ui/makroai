@@ -5,20 +5,27 @@ import Link from 'next/link';
 import {
   Activity,
   ArrowLeft,
+  ArrowRight,
   Download,
+  Dumbbell,
   FileSpreadsheet,
-  Lock,
   Pencil,
   Pin,
   PinOff,
   Plus,
   RotateCcw,
   Save,
+  Scale,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { CatalogProductEditSheet } from '@/components/CatalogProductEditSheet';
+import { DayModeBadge } from '@/components/DayModeBadge';
 import { ToastViewport, type ToastMessage } from '@/components/ToastViewport';
+import {
+  parseMeasurementsFile,
+  parseWorkoutsFile,
+} from '@/services/hevyImportService';
 import {
   DEFAULT_GOALS,
   storageService,
@@ -31,6 +38,13 @@ import type {
   NutritionBackupV1,
   SupplementBrand,
 } from '@/types/nutrition';
+import type {
+  DayModeMap,
+  DayModePreference,
+  GoalShiftConfig,
+  HevyImportMeta,
+  WorkoutSession,
+} from '@/types/phase2';
 import { getLocalDateString } from '@/utils/date';
 import {
   createBackupJson,
@@ -38,12 +52,42 @@ import {
   parseBackupJson,
   triggerBrowserDownload,
 } from '@/utils/export';
+import {
+  computeTrainingShiftMacros,
+  DEFAULT_GOAL_SHIFT_CONFIG,
+  findMatchingPreset,
+  GOAL_PRESETS,
+  resolveEffectiveDayGoal,
+} from '@/utils/goalShift';
 import { createId, formatMacroNumber } from '@/utils/macros';
 import { parseDecimalInput } from '@/utils/productEditor';
 
+function formatImportTimestamp(iso?: string): string {
+  if (!iso) return 'Henüz içe aktarılmadı';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return 'Henüz içe aktarılmadı';
+  try {
+    return new Intl.DateTimeFormat('tr-TR', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(dt);
+  } catch {
+    return iso.slice(0, 16).replace('T', ' ');
+  }
+}
+
 export default function SettingsPage() {
   const [goals, setGoals] = useState<DailyGoals>(DEFAULT_GOALS);
+  const [goalShift, setGoalShift] = useState<GoalShiftConfig>(DEFAULT_GOAL_SHIFT_CONFIG);
   const [brands, setBrands] = useState<SupplementBrand[]>([]);
+  const [workouts, setWorkouts] = useState<WorkoutSession[]>([]);
+  const [dayModes, setDayModes] = useState<DayModeMap>({});
+  const [importMeta, setImportMeta] = useState<HevyImportMeta>({
+    workouts: { recordCount: 0, setCount: 0 },
+    measurements: { recordCount: 0 },
+  });
   const [loading, setLoading] = useState(true);
   const [savingGoals, setSavingGoals] = useState(false);
 
@@ -71,6 +115,14 @@ export default function SettingsPage() {
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Phase 2 Hevy & measurement file inputs
+  const [importingWorkouts, setImportingWorkouts] = useState(false);
+  const [importingMeasurements, setImportingMeasurements] = useState(false);
+  const workoutsInputRef = useRef<HTMLInputElement>(null);
+  const measurementsInputRef = useRef<HTMLInputElement>(null);
+
+  const todayDate = getLocalDateString();
+
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -87,7 +139,7 @@ export default function SettingsPage() {
     (text: string, variant: 'success' | 'error' | 'info' = 'success') => {
       const id = createId('toast');
       setToasts((prev) => [...prev.slice(-2), { id, text, variant }]);
-      const timer = window.setTimeout(() => dismissToast(id), 3200);
+      const timer = window.setTimeout(() => dismissToast(id), 3600);
       toastTimersRef.current.set(id, timer);
     },
     [dismissToast]
@@ -103,12 +155,27 @@ export default function SettingsPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [loadedGoals, loadedBrands] = await Promise.all([
+      const [
+        loadedGoals,
+        loadedShift,
+        loadedBrands,
+        loadedWorkouts,
+        loadedDayModes,
+        loadedMeta,
+      ] = await Promise.all([
         storageService.getGoals(),
+        storageService.getGoalShiftConfig(),
         storageService.getBrands(),
+        storageService.getWorkouts(),
+        storageService.getDayModes(),
+        storageService.getImportMeta(),
       ]);
       setGoals(loadedGoals);
+      setGoalShift(loadedShift);
       setBrands(loadedBrands);
+      setWorkouts(loadedWorkouts);
+      setDayModes(loadedDayModes);
+      setImportMeta(loadedMeta);
     } catch {
       showToast('Ayarlar yüklenemedi.', 'error');
     } finally {
@@ -123,18 +190,115 @@ export default function SettingsPage() {
   const estimatedMacroKcal = Math.round(
     goals.protein * 4 + goals.carb * 4 + goals.fat * 9
   );
+  const matchingPreset = findMatchingPreset(goals);
+  const shiftPreview = computeTrainingShiftMacros(goalShift.workoutExtraKcal);
+  const todayGoalInfo = resolveEffectiveDayGoal(
+    todayDate,
+    goals,
+    workouts,
+    dayModes,
+    goalShift
+  );
 
   const handleSaveGoals = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingGoals(true);
     try {
-      const saved = await storageService.saveGoals(goals);
-      setGoals(saved);
-      showToast('Günlük hedefler kaydedildi ✓');
+      const [savedGoals, savedShift] = await Promise.all([
+        storageService.saveGoals(goals),
+        storageService.saveGoalShiftConfig(goalShift),
+      ]);
+      setGoals(savedGoals);
+      setGoalShift(savedShift);
+      showToast('Günlük hedefler ve kaydırma ayarları kaydedildi ✓');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Hedefler kaydedilemedi.', 'error');
     } finally {
       setSavingGoals(false);
+    }
+  };
+
+  const handleImportWorkoutsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setImportingWorkouts(true);
+    try {
+      const parsed = await parseWorkoutsFile(file);
+      const summary = await storageService.upsertWorkouts(parsed, file.name);
+      await loadData();
+      showToast(
+        `Antrenmanlar aktarıldı: ${summary.added} yeni, ${summary.updated} güncellendi, ${summary.unchanged} tekrar atlandı.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Antrenman dosyası okunamadı.',
+        'error'
+      );
+    } finally {
+      setImportingWorkouts(false);
+    }
+  };
+
+  const handleImportMeasurementsFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setImportingMeasurements(true);
+    try {
+      const parsed = await parseMeasurementsFile(file);
+      const summary = await storageService.upsertMeasurements(parsed, file.name);
+      await loadData();
+      showToast(
+        `Ölçümler aktarıldı: ${summary.added} yeni, ${summary.updated} güncellendi, ${summary.unchanged} tekrar atlandı.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Ölçüm dosyası okunamadı.',
+        'error'
+      );
+    } finally {
+      setImportingMeasurements(false);
+    }
+  };
+
+  const handleClearWorkouts = async () => {
+    try {
+      await storageService.clearWorkouts();
+      await loadData();
+      showToast('Kayıtlı antrenman verileri temizlendi', 'info');
+    } catch {
+      showToast('Antrenman verileri silinemedi.', 'error');
+    }
+  };
+
+  const handleClearMeasurements = async () => {
+    try {
+      await storageService.clearMeasurements();
+      await loadData();
+      showToast('Kayıtlı ölçüm verileri temizlendi', 'info');
+    } catch {
+      showToast('Ölçüm verileri silinemedi.', 'error');
+    }
+  };
+
+  const handleChangeTodayMode = async (mode: DayModePreference) => {
+    try {
+      const next = await storageService.setDayMode(todayDate, mode);
+      setDayModes(next);
+      const label =
+        mode === 'training'
+          ? 'İdman'
+          : mode === 'rest'
+            ? 'Dinlenme'
+            : 'Otomatik';
+      showToast(`Bugünün modu: ${label}`, 'info');
+    } catch {
+      showToast('Gün modu kaydedilemedi.', 'error');
     }
   };
 
@@ -463,6 +627,113 @@ export default function SettingsPage() {
                     className="h-10 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#18181d] px-3 text-sm font-semibold text-zinc-100 tabular-nums"
                   />
                 </div>
+              </div>
+
+              {/* Quick Goal Presets (fill inputs only; user saves via Hedefleri Kaydet) */}
+              <div className="min-w-0 space-y-2 border-t border-white/[0.06] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium text-zinc-400">
+                    Hazır Presetler (yalnızca alanları doldurur)
+                  </span>
+                </div>
+                <div className="flex min-w-0 flex-wrap gap-2">
+                  {GOAL_PRESETS.map((preset) => {
+                    const isActive = matchingPreset?.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => setGoals({ ...preset.goals })}
+                        className={`min-w-[100px] flex-1 rounded-2xl border px-3 py-2 text-left transition-colors ${
+                          isActive
+                            ? 'border-emerald-500/45 bg-emerald-500/14 text-emerald-200'
+                            : 'border-white/[0.08] bg-[#18181d] text-zinc-200 hover:border-white/[0.16] hover:bg-[#202027]'
+                        }`}
+                      >
+                        <p className="text-xs font-semibold">{preset.label}</p>
+                        <p className="mt-0.5 text-[10px] leading-snug text-zinc-400 tabular-nums">
+                          {preset.goals.kcal} · P{preset.goals.protein} K{preset.goals.carb} Y
+                          {preset.goals.fat}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Training-day Auto Goal Shift */}
+              <div className="min-w-0 space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#18181d] p-3">
+                <div className="flex min-w-0 items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-zinc-100">
+                      Otomatik hedef kaydırma
+                    </p>
+                    <p className="mt-0.5 text-[11px] leading-snug text-zinc-400">
+                      İdman günlerinde karbonhidrat ağırlıklı ek kalori uygulanır
+                      (protein sabit). Hevy verisi yoksa baz hedef kullanılır.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={goalShift.autoShiftEnabled}
+                    aria-label="Otomatik hedef kaydırma"
+                    onClick={() =>
+                      setGoalShift((prev) => ({
+                        ...prev,
+                        autoShiftEnabled: !prev.autoShiftEnabled,
+                      }))
+                    }
+                    className={`relative flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                      goalShift.autoShiftEnabled
+                        ? 'border-emerald-400/50 bg-emerald-500'
+                        : 'border-white/[0.12] bg-zinc-700'
+                    }`}
+                  >
+                    <span
+                      className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        goalShift.autoShiftEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                  <label
+                    htmlFor="goal-workout-extra-kcal"
+                    className="text-xs font-medium text-zinc-300"
+                  >
+                    İdman günü ek kcal
+                  </label>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <input
+                      id="goal-workout-extra-kcal"
+                      type="number"
+                      min="0"
+                      max="1500"
+                      step="25"
+                      value={goalShift.workoutExtraKcal}
+                      onChange={(e) =>
+                        setGoalShift((prev) => ({
+                          ...prev,
+                          workoutExtraKcal: Math.min(
+                            1500,
+                            Math.max(0, Number(e.target.value) || 0)
+                          ),
+                        }))
+                      }
+                      className="h-9 w-24 rounded-xl border border-white/[0.1] bg-[#101014] px-2.5 text-right text-sm font-semibold text-zinc-100 tabular-nums"
+                    />
+                    <span className="text-xs text-zinc-400">kcal</span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-emerald-300/90 tabular-nums">
+                  {goalShift.autoShiftEnabled && shiftPreview.extraKcal > 0
+                    ? `İdman günü eklentisi: +${shiftPreview.extraKcal} kcal (+${shiftPreview.addedCarbG}g K · +${shiftPreview.addedFatG}g Y · P sabit)`
+                    : 'Şu an tüm günlerde baz hedef kullanılıyor.'}
+                </p>
               </div>
 
               <button
@@ -821,33 +1092,154 @@ export default function SettingsPage() {
           ) : null}
         </section>
 
-        {/* Phase 2 Disabled Placeholder Card */}
+        {/* Phase 2 Active Card: Client-side Hevy & Measurement Import */}
         <section
-          aria-label="Faz 2: Yakında — Hevy Antrenman ve Ölçüm Analizi"
-          data-disabled="true"
-          className="min-w-0 overflow-x-clip rounded-3xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-4 opacity-70"
+          id="hevy-import"
+          aria-label="Hevy Antrenman ve Ölçüm Analizi"
+          className="min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4"
         >
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white/[0.05] text-zinc-400">
-              <Activity className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-zinc-300">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-400">
+                <Activity className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-zinc-100">
                   Hevy Antrenman & Ölçüm Analizi
                 </h2>
-                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-zinc-300">
-                  <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                  Yakında
-                </span>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
+                  Dosyalar sunucuya gönderilmeden yalnızca tarayıcınızda ayrıştırılır ve
+                  tekrar aktarımlarda çift kayıt oluşturulmaz.
+                </p>
               </div>
-              <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                Faz 2 kapsamında <span className="text-zinc-300">idmanlar.xlsx</span> ve{' '}
-                <span className="text-zinc-300">ölçümler.xlsx</span> dosyalarını içe
-                aktararak beslenme ve antrenman performansını birlikte analiz
-                edebileceksiniz.
-              </p>
             </div>
+
+            <Link
+              href="/analiz"
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/12 px-2.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
+            >
+              <span>Analiz</span>
+              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+            </Link>
+          </div>
+
+          <div className="mt-4 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Slot 1: Workouts */}
+            <div className="min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#18181d] p-3.5">
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Dumbbell className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <p className="truncate text-xs font-semibold text-zinc-100">
+                    Antrenmanlar
+                  </p>
+                </div>
+                {importMeta.workouts.recordCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearWorkouts()}
+                    aria-label="Antrenman kayıtlarını temizle"
+                    title="Antrenman kayıtlarını temizle"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+
+              <p className="mt-1.5 text-[11px] text-zinc-300 tabular-nums">
+                {importMeta.workouts.recordCount} antrenman
+                {importMeta.workouts.setCount
+                  ? ` · ${importMeta.workouts.setCount} set`
+                  : ''}
+              </p>
+              <p className="mt-0.5 truncate text-[10px] text-zinc-400">
+                {formatImportTimestamp(importMeta.workouts.lastImportedAt)}
+              </p>
+              {importMeta.workouts.lastFileName ? (
+                <p className="mt-0.5 truncate text-[10px] text-zinc-500">
+                  {importMeta.workouts.lastFileName}
+                </p>
+              ) : null}
+
+              <input
+                ref={workoutsInputRef}
+                type="file"
+                accept=".xlsx,.csv,.txt"
+                onChange={(e) => void handleImportWorkoutsFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importingWorkouts}
+                onClick={() => workoutsInputRef.current?.click()}
+                className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/18 disabled:opacity-60"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {importingWorkouts ? 'İşleniyor...' : 'idmanlar.xlsx / CSV'}
+              </button>
+            </div>
+
+            {/* Slot 2: Measurements */}
+            <div className="min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#18181d] p-3.5">
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Scale className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
+                  <p className="truncate text-xs font-semibold text-zinc-100">
+                    Ölçümler
+                  </p>
+                </div>
+                {importMeta.measurements.recordCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearMeasurements()}
+                    aria-label="Ölçüm kayıtlarını temizle"
+                    title="Ölçüm kayıtlarını temizle"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+
+              <p className="mt-1.5 text-[11px] text-zinc-300 tabular-nums">
+                {importMeta.measurements.recordCount} ölçüm günü
+              </p>
+              <p className="mt-0.5 truncate text-[10px] text-zinc-400">
+                {formatImportTimestamp(importMeta.measurements.lastImportedAt)}
+              </p>
+              {importMeta.measurements.lastFileName ? (
+                <p className="mt-0.5 truncate text-[10px] text-zinc-500">
+                  {importMeta.measurements.lastFileName}
+                </p>
+              ) : null}
+
+              <input
+                ref={measurementsInputRef}
+                type="file"
+                accept=".xlsx,.csv,.txt"
+                onChange={(e) => void handleImportMeasurementsFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importingMeasurements}
+                onClick={() => measurementsInputRef.current?.click()}
+                className="mt-3 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-sky-500/35 bg-sky-500/10 px-2.5 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/18 disabled:opacity-60"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {importingMeasurements ? 'İşleniyor...' : 'ölçümler.xlsx / CSV'}
+              </button>
+            </div>
+          </div>
+
+          {/* Today's day mode override */}
+          <div className="mt-3 min-w-0 rounded-2xl border border-white/[0.06] bg-[#18181d] p-3">
+            <DayModeBadge
+              goalInfo={todayGoalInfo}
+              onChangeMode={(mode) => void handleChangeTodayMode(mode)}
+              defaultExpanded
+              labelPrefix="Bugün:"
+            />
           </div>
         </section>
       </div>

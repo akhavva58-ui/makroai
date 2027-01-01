@@ -12,6 +12,24 @@ import type {
   SupplementBrand,
 } from '@/types/nutrition';
 
+import type {
+  BodyMeasurement,
+  DayModeMap,
+  DayModePreference,
+  GoalShiftConfig,
+  HevyImportMeta,
+  UpsertSummary,
+  WorkoutSession,
+} from '@/types/phase2';
+import {
+  mergeBodyMeasurements,
+  mergeWorkoutSessions,
+} from '@/services/hevyImportService';
+import { isValidDateString } from '@/utils/date';
+import {
+  DEFAULT_GOAL_SHIFT_CONFIG,
+  sanitizeGoalShiftConfig,
+} from '@/utils/goalShift';
 import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
 import {
   buildBrandShortTag,
@@ -27,6 +45,11 @@ export const STORAGE_KEYS = {
   favorites: 'nutri_v1_favorites',
   brands: 'nutri_v1_brands',
   goals: 'nutri_v1_goals',
+  workouts: 'nutri_v2_workouts',
+  measurements: 'nutri_v2_measurements',
+  dayModes: 'nutri_v2_day_modes',
+  goalShiftConfig: 'nutri_v2_goal_shift',
+  importMeta: 'nutri_v2_import_meta',
 } as const;
 
 export const DEFAULT_GOALS: DailyGoals = {
@@ -152,6 +175,24 @@ export interface NutritionStorageAdapter {
 
   exportAllData(): Promise<NutritionBackupV1>;
   importAllData(backup: NutritionBackupV1, mode: ImportMode): Promise<void>;
+
+  getGoalShiftConfig(): Promise<GoalShiftConfig>;
+  saveGoalShiftConfig(config: GoalShiftConfig): Promise<GoalShiftConfig>;
+  getDayModes(): Promise<DayModeMap>;
+  setDayMode(date: string, mode: DayModePreference): Promise<DayModeMap>;
+  getWorkouts(): Promise<WorkoutSession[]>;
+  upsertWorkouts(
+    sessions: readonly WorkoutSession[],
+    fileName?: string
+  ): Promise<UpsertSummary<WorkoutSession>>;
+  clearWorkouts(): Promise<void>;
+  getMeasurements(): Promise<BodyMeasurement[]>;
+  upsertMeasurements(
+    records: readonly BodyMeasurement[],
+    fileName?: string
+  ): Promise<UpsertSummary<BodyMeasurement>>;
+  clearMeasurements(): Promise<void>;
+  getImportMeta(): Promise<HevyImportMeta>;
 }
 
 function cloneSeedBrands(): SupplementBrand[] {
@@ -902,6 +943,170 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
     this.writeJson(STORAGE_KEYS.entries, mergeById(currentEntries, backup.entries));
     this.writeJson(STORAGE_KEYS.favorites, mergeById(currentFavorites, backup.favorites));
     this.writeJson(STORAGE_KEYS.brands, mergeById(currentBrands, backup.brands));
+  }
+
+  async getGoalShiftConfig(): Promise<GoalShiftConfig> {
+    const parsed = this.readJson<Partial<GoalShiftConfig> | null>(
+      STORAGE_KEYS.goalShiftConfig,
+      null
+    );
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_GOAL_SHIFT_CONFIG };
+    }
+    return sanitizeGoalShiftConfig(parsed);
+  }
+
+  async saveGoalShiftConfig(config: GoalShiftConfig): Promise<GoalShiftConfig> {
+    const sanitized = sanitizeGoalShiftConfig(config);
+    this.writeJson(STORAGE_KEYS.goalShiftConfig, sanitized);
+    return sanitized;
+  }
+
+  async getDayModes(): Promise<DayModeMap> {
+    const parsed = this.readJson<unknown>(STORAGE_KEYS.dayModes, null);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: DayModeMap = {};
+    for (const [date, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (isValidDateString(date) && (value === 'training' || value === 'rest')) {
+        clean[date] = value;
+      }
+    }
+    return clean;
+  }
+
+  async setDayMode(date: string, mode: DayModePreference): Promise<DayModeMap> {
+    if (!isValidDateString(date)) {
+      return this.getDayModes();
+    }
+    const current = await this.getDayModes();
+    const next: DayModeMap = { ...current };
+    if (mode === 'auto') {
+      delete next[date];
+    } else {
+      next[date] = mode;
+    }
+    this.writeJson(STORAGE_KEYS.dayModes, next);
+    return next;
+  }
+
+  async getWorkouts(): Promise<WorkoutSession[]> {
+    const items = this.readArray<WorkoutSession>(STORAGE_KEYS.workouts);
+    return items
+      .filter(
+        (w): w is WorkoutSession =>
+          Boolean(w) &&
+          typeof w.id === 'string' &&
+          typeof w.date === 'string' &&
+          isValidDateString(w.date) &&
+          Array.isArray(w.sets)
+      )
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return (b.startTime ?? '').localeCompare(a.startTime ?? '');
+      });
+  }
+
+  async upsertWorkouts(
+    sessions: readonly WorkoutSession[],
+    fileName?: string
+  ): Promise<UpsertSummary<WorkoutSession>> {
+    const existing = await this.getWorkouts();
+    const summary = mergeWorkoutSessions(existing, sessions);
+    this.writeJson(STORAGE_KEYS.workouts, summary.items);
+
+    const meta = await this.getImportMeta();
+    const totalSets = summary.items.reduce((sum, s) => sum + s.totalSets, 0);
+    const nextMeta: HevyImportMeta = {
+      ...meta,
+      workouts: {
+        lastImportedAt: new Date().toISOString(),
+        lastFileName: fileName ?? meta.workouts.lastFileName,
+        recordCount: summary.items.length,
+        setCount: totalSets,
+      },
+    };
+    this.writeJson(STORAGE_KEYS.importMeta, nextMeta);
+
+    return summary;
+  }
+
+  async clearWorkouts(): Promise<void> {
+    this.writeJson(STORAGE_KEYS.workouts, []);
+    const meta = await this.getImportMeta();
+    this.writeJson(STORAGE_KEYS.importMeta, {
+      ...meta,
+      workouts: { recordCount: 0, setCount: 0 },
+    });
+  }
+
+  async getMeasurements(): Promise<BodyMeasurement[]> {
+    const items = this.readArray<BodyMeasurement>(STORAGE_KEYS.measurements);
+    return items
+      .filter(
+        (m): m is BodyMeasurement =>
+          Boolean(m) &&
+          typeof m.id === 'string' &&
+          typeof m.date === 'string' &&
+          isValidDateString(m.date)
+      )
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async upsertMeasurements(
+    records: readonly BodyMeasurement[],
+    fileName?: string
+  ): Promise<UpsertSummary<BodyMeasurement>> {
+    const existing = await this.getMeasurements();
+    const summary = mergeBodyMeasurements(existing, records);
+    this.writeJson(STORAGE_KEYS.measurements, summary.items);
+
+    const meta = await this.getImportMeta();
+    const nextMeta: HevyImportMeta = {
+      ...meta,
+      measurements: {
+        lastImportedAt: new Date().toISOString(),
+        lastFileName: fileName ?? meta.measurements.lastFileName,
+        recordCount: summary.items.length,
+      },
+    };
+    this.writeJson(STORAGE_KEYS.importMeta, nextMeta);
+
+    return summary;
+  }
+
+  async clearMeasurements(): Promise<void> {
+    this.writeJson(STORAGE_KEYS.measurements, []);
+    const meta = await this.getImportMeta();
+    this.writeJson(STORAGE_KEYS.importMeta, {
+      ...meta,
+      measurements: { recordCount: 0 },
+    });
+  }
+
+  async getImportMeta(): Promise<HevyImportMeta> {
+    const raw = this.readJson<Partial<HevyImportMeta> | null>(
+      STORAGE_KEYS.importMeta,
+      null
+    );
+    const workouts = await this.getWorkouts();
+    const measurements = await this.getMeasurements();
+    const computedSetCount = workouts.reduce((sum, s) => sum + s.totalSets, 0);
+
+    return {
+      workouts: {
+        lastImportedAt: raw?.workouts?.lastImportedAt,
+        lastFileName: raw?.workouts?.lastFileName,
+        recordCount: workouts.length,
+        setCount: computedSetCount,
+      },
+      measurements: {
+        lastImportedAt: raw?.measurements?.lastImportedAt,
+        lastFileName: raw?.measurements?.lastFileName,
+        recordCount: measurements.length,
+      },
+    };
   }
 }
 

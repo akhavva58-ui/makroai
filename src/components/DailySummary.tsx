@@ -2,12 +2,16 @@
 
 import { motion } from 'framer-motion';
 import { AlertTriangle } from 'lucide-react';
+import { DayModeBadge } from '@/components/DayModeBadge';
 import type { DailyGoals, MacroValues } from '@/types/nutrition';
+import type { DayModePreference, ResolvedDayGoal } from '@/types/phase2';
 import { computeProgress, formatMacroNumber } from '@/utils/macros';
 
 interface DailySummaryProps {
   totals: MacroValues;
   goals: DailyGoals;
+  dayGoalInfo?: ResolvedDayGoal;
+  onChangeDayMode?: (mode: DayModePreference) => void;
 }
 
 interface MacroBarProps {
@@ -76,7 +80,12 @@ function MacroBar({
   );
 }
 
-export function DailySummary({ totals, goals }: DailySummaryProps) {
+export function DailySummary({
+  totals,
+  goals,
+  dayGoalInfo,
+  onChangeDayMode,
+}: DailySummaryProps) {
   const kcalProgress = computeProgress(totals.kcal, goals.kcal);
   const remainingKcal = Math.max(0, Math.round(goals.kcal - totals.kcal));
   const overKcal = Math.max(0, Math.round(totals.kcal - goals.kcal));
@@ -86,7 +95,7 @@ export function DailySummary({ totals, goals }: DailySummaryProps) {
       aria-label="Günlük kalori ve makro özeti"
       className="sticky top-0 z-20 px-4 pt-1 pb-2.5 backdrop-blur-xl bg-[#09090b]/85"
     >
-      <div className="rounded-3xl border border-white/[0.09] bg-[#121216] p-4">
+      <div className="min-w-0 overflow-x-clip rounded-3xl border border-white/[0.09] bg-[#121216] p-4">
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-zinc-400">
@@ -125,6 +134,16 @@ export function DailySummary({ totals, goals }: DailySummaryProps) {
             </p>
           </div>
         </div>
+
+        {dayGoalInfo && onChangeDayMode ? (
+          <div className="mt-2.5 min-w-0">
+            <DayModeBadge
+              goalInfo={dayGoalInfo}
+              onChangeMode={onChangeDayMode}
+              compact
+            />
+          </div>
+        ) : null}
 
         <div
           role="progressbar"
