@@ -22,6 +22,7 @@ import {
   type MealEntry,
   type ParseMealDraft,
   type SupplementBrand,
+  type SupplementCatalogCandidate,
 } from '@/types/nutrition';
 import {
   getDefaultMealCategoryForHour,
@@ -269,12 +270,14 @@ function HomePageContent() {
     items,
     rawInput,
     alsoSaveFavorite,
+    catalogCandidatesToSave,
   }: {
     title: string;
     category: MealCategory;
     items: FoodItem[];
     rawInput?: string;
     alsoSaveFavorite: boolean;
+    catalogCandidatesToSave?: SupplementCatalogCandidate[];
   }) => {
     try {
       if (confirmMode === 'edit' && editingEntry) {
@@ -307,20 +310,41 @@ function HomePageContent() {
         });
       }
 
+      let addedCatalogCount = 0;
+      if (catalogCandidatesToSave && catalogCandidatesToSave.length > 0) {
+        for (const candidate of catalogCandidatesToSave) {
+          const result = await storageService.addBrandProduct({
+            brandName: candidate.brandName,
+            productName: candidate.productName,
+            servingLabel: candidate.servingLabel,
+            macros: candidate.macros,
+            defaultAmount: 1,
+            pinBrand: true,
+          });
+          if (result.created) {
+            addedCatalogCount += 1;
+          }
+        }
+      }
+
       triggerHaptic();
       setConfirmOpen(false);
       setEditingEntry(null);
       setActiveDraft(null);
       await loadDayData(selectedDate);
-      showToast(
+      const toastText =
         confirmMode === 'edit'
           ? alsoSaveFavorite
             ? 'Güncellendi ve favorilere eklendi ✓'
             : 'Öğün güncellendi ✓'
-          : alsoSaveFavorite
-            ? 'Eklendi ve favori yapıldı ✓'
-            : 'Eklendi ✓'
-      );
+          : addedCatalogCount > 0 && alsoSaveFavorite
+            ? 'Eklendi, favori ve supplementlere kaydedildi ✓'
+            : addedCatalogCount > 0
+              ? 'Eklendi ve supplementlere kaydedildi ✓'
+              : alsoSaveFavorite
+                ? 'Eklendi ve favori yapıldı ✓'
+                : 'Eklendi ✓';
+      showToast(toastText);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Öğün kaydedilemedi.', {
         variant: 'error',

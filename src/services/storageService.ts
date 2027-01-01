@@ -3,11 +3,17 @@ import type {
   DailyGoals,
   FavoriteMeal,
   ImportMode,
+  MacroValues,
   MealEntry,
   NutritionBackupV1,
   SupplementBrand,
 } from '@/types/nutrition';
 import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
+import {
+  buildBrandShortTag,
+  normalizeBrandKey,
+  normalizeProductKey,
+} from '@/utils/supplementMatch';
 
 export const STORAGE_KEYS = {
   entries: 'nutri_v1_entries',
@@ -111,6 +117,14 @@ export interface NutritionStorageAdapter {
     brandId: string,
     product: Omit<BrandProduct, 'id' | 'brandId'> & { id?: string }
   ): Promise<BrandProduct>;
+  addBrandProduct(input: {
+    brandName: string;
+    productName: string;
+    servingLabel: string;
+    macros: MacroValues;
+    defaultAmount?: number;
+    pinBrand?: boolean;
+  }): Promise<{ brand: SupplementBrand; product: BrandProduct; created: boolean }>;
   deleteProduct(brandId: string, productId: string): Promise<void>;
   resetSeedBrands(): Promise<SupplementBrand[]>;
 
@@ -496,6 +510,84 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
 
     this.writeJson(STORAGE_KEYS.brands, next);
     return saved;
+  }
+
+  async addBrandProduct(input: {
+    brandName: string;
+    productName: string;
+    servingLabel: string;
+    macros: MacroValues;
+    defaultAmount?: number;
+    pinBrand?: boolean;
+  }): Promise<{ brand: SupplementBrand; product: BrandProduct; created: boolean }> {
+    const trimmedBrand = input.brandName.trim();
+    const trimmedProduct = input.productName.trim();
+    if (!trimmedBrand || !trimmedProduct) {
+      throw new Error('Marka ve ürün adı boş olamaz.');
+    }
+
+    const all = await this.getBrands();
+    const targetBrandKey = normalizeBrandKey(trimmedBrand);
+    const existingBrand = all.find(
+      (b) => normalizeBrandKey(b.name) === targetBrandKey
+    );
+
+    if (existingBrand) {
+      const targetProdKey = normalizeProductKey(trimmedProduct, existingBrand.name);
+      const existingProduct = existingBrand.products.find(
+        (p) => normalizeProductKey(p.name, existingBrand.name) === targetProdKey
+      );
+      if (existingProduct) {
+        return { brand: existingBrand, product: existingProduct, created: false };
+      }
+
+      const createdProduct: BrandProduct = {
+        id: createId('prod'),
+        brandId: existingBrand.id,
+        name: trimmedProduct,
+        servingLabel: input.servingLabel.trim() || '1 servis',
+        defaultAmount:
+          Number.isFinite(input.defaultAmount) && (input.defaultAmount ?? 0) > 0
+            ? (input.defaultAmount as number)
+            : 1,
+        macros: sanitizeMacros(input.macros),
+      };
+
+      const updatedBrand: SupplementBrand = {
+        ...existingBrand,
+        products: [...existingBrand.products, createdProduct],
+      };
+
+      const nextBrands = all.map((b) =>
+        b.id === existingBrand.id ? updatedBrand : b
+      );
+      this.writeJson(STORAGE_KEYS.brands, nextBrands);
+      return { brand: updatedBrand, product: createdProduct, created: true };
+    }
+
+    const brandId = createId('brand');
+    const createdProduct: BrandProduct = {
+      id: createId('prod'),
+      brandId,
+      name: trimmedProduct,
+      servingLabel: input.servingLabel.trim() || '1 servis',
+      defaultAmount:
+        Number.isFinite(input.defaultAmount) && (input.defaultAmount ?? 0) > 0
+          ? (input.defaultAmount as number)
+          : 1,
+      macros: sanitizeMacros(input.macros),
+    };
+
+    const createdBrand: SupplementBrand = {
+      id: brandId,
+      name: trimmedBrand,
+      shortTag: buildBrandShortTag(trimmedBrand) || undefined,
+      isPinned: input.pinBrand ?? true,
+      products: [createdProduct],
+    };
+
+    this.writeJson(STORAGE_KEYS.brands, [...all, createdBrand]);
+    return { brand: createdBrand, product: createdProduct, created: true };
   }
 
   async deleteProduct(brandId: string, productId: string): Promise<void> {

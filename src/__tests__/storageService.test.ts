@@ -171,4 +171,70 @@ describe('LocalStorageNutritionService', () => {
     await service.importAllData(modifiedBackup, 'replace');
     expect((await service.getEntries()).map((e) => e.id)).toEqual(['imported_2']);
   });
+
+  it('adds Proteinocean Kolajen once via addBrandProduct and prevents duplicates on repeat', async () => {
+    const initialBrands = await service.getBrands();
+    expect(initialBrands[0]?.products).toHaveLength(4);
+
+    const first = await service.addBrandProduct({
+      brandName: 'Proteinocean',
+      productName: 'Kolajen',
+      servingLabel: '1 ölçek (10g)',
+      macros: { kcal: 36, protein: 9, carb: 0, fat: 0 },
+    });
+    expect(first.created).toBe(true);
+    expect(first.brand.id).toBe('brand_proteinocean');
+    expect(first.product.name).toBe('Kolajen');
+
+    const afterFirst = await service.getBrands();
+    expect(afterFirst[0]?.products).toHaveLength(5);
+
+    // Repeat with slightly different casing/spacing and TR/EN synonym
+    const repeatExact = await service.addBrandProduct({
+      brandName: 'protein ocean',
+      productName: 'kolajen',
+      servingLabel: '1 ölçek (10g)',
+      macros: { kcal: 36, protein: 9, carb: 0, fat: 0 },
+    });
+    expect(repeatExact.created).toBe(false);
+    expect(repeatExact.product.id).toBe(first.product.id);
+
+    const repeatSynonym = await service.addBrandProduct({
+      brandName: 'PROTEINOCEAN',
+      productName: 'Collagen',
+      servingLabel: '1 ölçek (10g)',
+      macros: { kcal: 36, protein: 9, carb: 0, fat: 0 },
+    });
+    expect(repeatSynonym.created).toBe(false);
+
+    const finalBrands = await service.getBrands();
+    expect(finalBrands[0]?.products).toHaveLength(5);
+    expect(
+      finalBrands[0]?.products.filter((p) => p.name.toLowerCase().includes('kolajen'))
+    ).toHaveLength(1);
+  });
+
+  it('creates and pins a new brand when addBrandProduct receives an unknown brand', async () => {
+    const added = await service.addBrandProduct({
+      brandName: 'HIQ',
+      productName: 'Protein Fusion 80',
+      servingLabel: '1 ölçek (30g)',
+      macros: { kcal: 118, protein: 24, carb: 2.1, fat: 1.4 },
+    });
+    expect(added.created).toBe(true);
+    expect(added.brand.isPinned).toBe(true);
+    expect(added.brand.shortTag).toBe('HI');
+
+    const duplicate = await service.addBrandProduct({
+      brandName: 'hiq',
+      productName: 'Protein Fusion 80',
+      servingLabel: '1 ölçek (30g)',
+      macros: { kcal: 118, protein: 24, carb: 2.1, fat: 1.4 },
+    });
+    expect(duplicate.created).toBe(false);
+
+    const allBrands = await service.getBrands();
+    expect(allBrands).toHaveLength(2);
+    expect(allBrands.find((b) => b.name === 'HIQ')?.products).toHaveLength(1);
+  });
 });

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Plus, Star, Trash2, X } from 'lucide-react';
+import { Pill, Plus, Star, Trash2, X } from 'lucide-react';
 import {
   MEAL_CATEGORIES,
   MEAL_CATEGORY_LABELS,
@@ -10,12 +10,14 @@ import {
   type MacroValues,
   type MealCategory,
   type ParseMealDraft,
+  type SupplementCatalogCandidate,
 } from '@/types/nutrition';
 import {
   calculateItemsTotal,
   createId,
   EMPTY_MACROS,
   formatMacroNumber,
+  scaleMacros,
 } from '@/utils/macros';
 
 interface ConfirmationSheetProps {
@@ -29,6 +31,7 @@ interface ConfirmationSheetProps {
     items: FoodItem[];
     rawInput?: string;
     alsoSaveFavorite: boolean;
+    catalogCandidatesToSave?: SupplementCatalogCandidate[];
   }) => Promise<void>;
 }
 
@@ -42,6 +45,9 @@ export function ConfirmationSheet({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<MealCategory>('ogle');
   const [items, setItems] = useState<FoodItem[]>([]);
+  const [catalogEnabledByItemId, setCatalogEnabledByItemId] = useState<
+    Record<string, boolean>
+  >({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -49,12 +55,29 @@ export function ConfirmationSheet({
     if (!open || !initialDraft) return;
     setTitle(initialDraft.title);
     setCategory(initialDraft.suggestedCategory);
-    setItems(
-      initialDraft.items.map((item) => ({
-        ...item,
-        macros: { ...item.macros },
-      }))
-    );
+    const clonedItems = initialDraft.items.map((item) => ({
+      ...item,
+      macros: { ...item.macros },
+      ...(item.autoCatalogCandidate
+        ? {
+            autoCatalogCandidate: {
+              ...item.autoCatalogCandidate,
+              macros: { ...item.autoCatalogCandidate.macros },
+            },
+          }
+        : {}),
+    }));
+    setItems(clonedItems);
+
+    const initialCatalogFlags: Record<string, boolean> = {};
+    if (mode === 'create') {
+      for (const item of clonedItems) {
+        if (item.autoCatalogCandidate) {
+          initialCatalogFlags[item.id] = true;
+        }
+      }
+    }
+    setCatalogEnabledByItemId(initialCatalogFlags);
     setError('');
 
     const prevOverflow = document.body.style.overflow;
@@ -69,7 +92,7 @@ export function ConfirmationSheet({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, initialDraft, onClose]);
+  }, [open, mode, initialDraft, onClose]);
 
   const totalMacros = calculateItemsTotal(items);
 
@@ -82,14 +105,23 @@ export function ConfirmationSheet({
   const updateItemMacro = (id: string, key: keyof MacroValues, rawVal: string) => {
     const parsed = Math.max(0, Number(rawVal) || 0);
     setItems((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              macros: { ...item.macros, [key]: parsed },
-            }
-          : item
-      )
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextMacros: MacroValues = { ...item.macros, [key]: parsed };
+        const qty = item.quantity > 0 ? item.quantity : 1;
+        return {
+          ...item,
+          macros: nextMacros,
+          ...(item.autoCatalogCandidate
+            ? {
+                autoCatalogCandidate: {
+                  ...item.autoCatalogCandidate,
+                  macros: scaleMacros(nextMacros, 1 / qty),
+                },
+              }
+            : {}),
+        };
+      })
     );
   };
 
@@ -109,10 +141,23 @@ export function ConfirmationSheet({
 
   const removeItem = (id: string) => {
     setItems((prev) => prev.filter((item) => item.id !== id));
+    setCatalogEnabledByItemId((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const toggleCatalogSave = (id: string) => {
+    setCatalogEnabledByItemId((prev) => ({
+      ...prev,
+      [id]: !(prev[id] ?? true),
+    }));
   };
 
   const submit = async (alsoSaveFavorite: boolean) => {
-    const validItems = items
+    const validRawItems = items
       .map((item) => ({
         ...item,
         name: item.name.trim(),
@@ -120,20 +165,42 @@ export function ConfirmationSheet({
       }))
       .filter((item) => item.name.length > 0);
 
-    if (validItems.length === 0) {
+    if (validRawItems.length === 0) {
       setError('Lütfen en az bir besin kalemi ve adı girin.');
       return;
     }
+
+    const catalogCandidatesToSave: SupplementCatalogCandidate[] = [];
+    if (mode === 'create') {
+      for (const item of validRawItems) {
+        if (
+          item.autoCatalogCandidate &&
+          (catalogEnabledByItemId[item.id] ?? true)
+        ) {
+          catalogCandidatesToSave.push({
+            ...item.autoCatalogCandidate,
+            macros: { ...item.autoCatalogCandidate.macros },
+          });
+        }
+      }
+    }
+
+    const cleanItems: FoodItem[] = validRawItems.map((item) => {
+      const rest = { ...item };
+      delete rest.autoCatalogCandidate;
+      return rest;
+    });
 
     setSaving(true);
     setError('');
     try {
       await onConfirm({
-        title: title.trim() || validItems[0]?.name || MEAL_CATEGORY_LABELS[category],
+        title: title.trim() || cleanItems[0]?.name || MEAL_CATEGORY_LABELS[category],
         category,
-        items: validItems,
+        items: cleanItems,
         rawInput: initialDraft?.rawInput,
         alsoSaveFavorite,
+        catalogCandidatesToSave,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Öğün kaydedilemedi.');
@@ -271,114 +338,165 @@ export function ConfirmationSheet({
                   </button>
                 </div>
 
-                {items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#18181d] p-3"
-                  >
-                    <div className="flex items-start gap-2">
-                      <div className="grid flex-1 grid-cols-3 gap-2">
-                        <div className="col-span-2">
-                          <label className="mb-1 block text-[11px] text-zinc-400">
-                            Besin / Ürün Adı
-                          </label>
+                {items.map((item) => {
+                  const candidate = mode === 'create' ? item.autoCatalogCandidate : undefined;
+                  const catalogEnabled = catalogEnabledByItemId[item.id] ?? true;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#18181d] p-3"
+                    >
+                      <div className="flex items-start gap-2">
+                        <div className="grid flex-1 grid-cols-3 gap-2">
+                          <div className="col-span-2">
+                            <label className="mb-1 block text-[11px] text-zinc-400">
+                              Besin / Ürün Adı
+                            </label>
+                            <input
+                              type="text"
+                              value={item.name}
+                              onChange={(e) =>
+                                updateItemField(item.id, { name: e.target.value })
+                              }
+                              placeholder="Örn: Tavuk göğsü"
+                              className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-zinc-400">
+                              Miktar
+                            </label>
+                            <input
+                              type="text"
+                              value={item.amountText}
+                              onChange={(e) =>
+                                updateItemField(item.id, { amountText: e.target.value })
+                              }
+                              placeholder="200g"
+                              className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.id)}
+                          aria-label={`${item.name || 'Kalemi'} sil`}
+                          className="mt-5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] text-zinc-300">kcal</label>
                           <input
-                            type="text"
-                            value={item.name}
-                            onChange={(e) =>
-                              updateItemField(item.id, { name: e.target.value })
-                            }
-                            placeholder="Örn: Tavuk göğsü"
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.macros.kcal}
+                            onChange={(e) => updateItemMacro(item.id, 'kcal', e.target.value)}
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11px] text-zinc-400">
-                            Miktar
-                          </label>
+                          <label className="mb-1 block text-[11px] text-sky-300">P (g)</label>
                           <input
-                            type="text"
-                            value={item.amountText}
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.macros.protein}
                             onChange={(e) =>
-                              updateItemField(item.id, { amountText: e.target.value })
+                              updateItemMacro(item.id, 'protein', e.target.value)
                             }
-                            placeholder="200g"
-                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-amber-300">K (g)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.macros.carb}
+                            onChange={(e) => updateItemMacro(item.id, 'carb', e.target.value)}
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-rose-300">Y (g)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.macros.fat}
+                            onChange={(e) => updateItemMacro(item.id, 'fat', e.target.value)}
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => removeItem(item.id)}
-                        aria-label={`${item.name || 'Kalemi'} sil`}
-                        className="mt-5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
+                      {item.notes || item.isEstimated ? (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                          {item.isEstimated ? (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-300">
+                              Tahmini
+                            </span>
+                          ) : null}
+                          {item.notes ? <span>{item.notes}</span> : null}
+                        </div>
+                      ) : null}
 
-                    <div className="grid grid-cols-4 gap-2">
-                      <div>
-                        <label className="mb-1 block text-[11px] text-zinc-300">kcal</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={item.macros.kcal}
-                          onChange={(e) => updateItemMacro(item.id, 'kcal', e.target.value)}
-                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] text-sky-300">P (g)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={item.macros.protein}
-                          onChange={(e) =>
-                            updateItemMacro(item.id, 'protein', e.target.value)
-                          }
-                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] text-amber-300">K (g)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={item.macros.carb}
-                          onChange={(e) => updateItemMacro(item.id, 'carb', e.target.value)}
-                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] text-rose-300">Y (g)</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          value={item.macros.fat}
-                          onChange={(e) => updateItemMacro(item.id, 'fat', e.target.value)}
-                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
-                        />
-                      </div>
-                    </div>
+                      {candidate ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={catalogEnabled}
+                          onClick={() => toggleCatalogSave(item.id)}
+                          className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+                            catalogEnabled
+                              ? 'border-sky-500/35 bg-sky-500/10 text-sky-100'
+                              : 'border-white/[0.08] bg-[#121216] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Pill
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                catalogEnabled ? 'text-sky-400' : 'text-zinc-500'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-medium leading-tight">
+                                Yeni ürünü supplementlere ekle ({candidate.brandName} →{' '}
+                                {candidate.productName})
+                              </p>
+                              <p className="text-[11px] text-zinc-400 tabular-nums">
+                                {candidate.servingLabel} ·{' '}
+                                {formatMacroNumber(candidate.macros.kcal, 0)} kcal
+                              </p>
+                            </div>
+                          </div>
 
-                    {item.notes || item.isEstimated ? (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
-                        {item.isEstimated ? (
-                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-300">
-                            Tahmini
+                          <span
+                            aria-hidden="true"
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                              catalogEnabled ? 'bg-sky-500' : 'bg-zinc-700'
+                            }`}
+                          >
+                            <span
+                              className={`h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                                catalogEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                              }`}
+                            />
                           </span>
-                        ) : null}
-                        {item.notes ? <span>{item.notes}</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
 
               {error ? (

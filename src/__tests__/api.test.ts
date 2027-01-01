@@ -431,5 +431,258 @@ describe('API routes', () => {
         })
       );
     });
+
+    it('keeps unmatched "Proteinocean Protein Fusion 80" separate from registered Whey Protein and returns autoCatalogCandidate', async () => {
+      process.env.GEMINI_API_KEY = 'test-gemini-key';
+      mockInteractionsCreate.mockResolvedValueOnce({
+        output_text: JSON.stringify({
+          title: 'Protein Fusion 80',
+          suggestedCategory: 'antrenman_sonrasi',
+          items: [
+            {
+              name: 'Proteinocean Protein Fusion 80',
+              amountText: '1 ölçek (30g)',
+              quantity: 1,
+              macros: { kcal: 120, protein: 24, carb: 2, fat: 1.8 },
+              isEstimated: true,
+              confidence: 'medium',
+              notes: 'Kayıtlı ürün bulunamadı, AI tahmini kullanıldı',
+              autoCatalogCandidate: {
+                brandName: 'Proteinocean',
+                productName: 'Protein Fusion 80',
+                servingLabel: '1 ölçek (30g)',
+                macros: { kcal: 120, protein: 24, carb: 2, fat: 1.8 },
+              },
+            },
+          ],
+          total: { kcal: 120, protein: 24, carb: 2, fat: 1.8 },
+        }),
+      });
+
+      const res = await parseMealPost(
+        new Request('http://localhost/api/parse-meal', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '10.0.1.6',
+          },
+          body: JSON.stringify({
+            text: '1 ölçek Proteinocean Protein Fusion 80',
+            brands: [
+              {
+                id: 'brand_proteinocean',
+                name: 'Proteinocean',
+                products: [
+                  {
+                    id: 'prod_po_whey',
+                    name: 'Whey Protein',
+                    servingLabel: '1 ölçek (25g)',
+                    macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+                  },
+                ],
+              },
+            ],
+          }),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        items: Array<{
+          name: string;
+          isEstimated?: boolean;
+          notes?: string;
+          matchedProductId?: string;
+          macros: { kcal: number; protein: number; carb: number; fat: number };
+          autoCatalogCandidate?: {
+            brandName: string;
+            productName: string;
+            servingLabel: string;
+            macros: { kcal: number; protein: number; carb: number; fat: number };
+          };
+        }>;
+      };
+      const item = data.items[0]!;
+      expect(item.name).toBe('Proteinocean Protein Fusion 80');
+      expect(item.isEstimated).toBe(true);
+      expect(item.matchedProductId).toBeUndefined();
+      expect(item.notes).not.toContain('Kayıtlı ürün makroları kullanıldı');
+      expect(item.macros).toEqual({ kcal: 120, protein: 24, carb: 2, fat: 1.8 });
+      expect(item.autoCatalogCandidate).toEqual({
+        brandName: 'Proteinocean',
+        productName: 'Protein Fusion 80',
+        servingLabel: '1 ölçek (30g)',
+        macros: { kcal: 120, protein: 24, carb: 2, fat: 1.8 },
+      });
+    });
+
+    it('catches false substitution of Whey Protein for Protein Fusion 80 and retries with corrective warning', async () => {
+      process.env.GEMINI_API_KEY = 'test-gemini-key';
+      // First Gemini call mistakenly substitutes registered Whey Protein
+      mockInteractionsCreate
+        .mockResolvedValueOnce({
+          output_text: JSON.stringify({
+            title: 'Whey Protein',
+            suggestedCategory: 'antrenman_sonrasi',
+            items: [
+              {
+                name: 'Proteinocean Whey Protein',
+                amountText: '1 ölçek (25g)',
+                quantity: 1,
+                macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+                isEstimated: false,
+                confidence: 'high',
+                notes: 'Kayıtlı ürün makroları kullanıldı',
+                matchedCatalogProduct: {
+                  brandName: 'Proteinocean',
+                  productName: 'Whey Protein',
+                },
+              },
+            ],
+            total: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+          }),
+        })
+        // Corrective retry returns genuine Protein Fusion 80 estimate
+        .mockResolvedValueOnce({
+          output_text: JSON.stringify({
+            title: 'Protein Fusion 80',
+            suggestedCategory: 'antrenman_sonrasi',
+            items: [
+              {
+                name: 'Proteinocean Protein Fusion 80',
+                amountText: '1 ölçek (30g)',
+                quantity: 1,
+                macros: { kcal: 118, protein: 24, carb: 2.1, fat: 1.4 },
+                isEstimated: true,
+                confidence: 'medium',
+                notes: 'Kayıtlı ürün bulunamadı, AI tahmini kullanıldı',
+                autoCatalogCandidate: {
+                  brandName: 'Proteinocean',
+                  productName: 'Protein Fusion 80',
+                  servingLabel: '1 ölçek (30g)',
+                  macros: { kcal: 118, protein: 24, carb: 2.1, fat: 1.4 },
+                },
+              },
+            ],
+            total: { kcal: 118, protein: 24, carb: 2.1, fat: 1.4 },
+          }),
+        });
+
+      const res = await parseMealPost(
+        new Request('http://localhost/api/parse-meal', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '10.0.1.7',
+          },
+          body: JSON.stringify({
+            text: '1 ölçek Proteinocean Protein Fusion 80',
+            brands: [
+              {
+                id: 'brand_proteinocean',
+                name: 'Proteinocean',
+                products: [
+                  {
+                    id: 'prod_po_whey',
+                    name: 'Whey Protein',
+                    servingLabel: '1 ölçek (25g)',
+                    macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+                  },
+                ],
+              },
+            ],
+          }),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(mockInteractionsCreate).toHaveBeenCalledTimes(2);
+      const retryPrompt = String(mockInteractionsCreate.mock.calls[1]?.[0]?.input ?? '');
+      expect(retryPrompt).toContain('DÜZELTME UYARISI');
+      expect(retryPrompt).toContain('Whey Protein');
+      const data = (await res.json()) as {
+        items: Array<{
+          name: string;
+          isEstimated?: boolean;
+          macros: { kcal: number; protein: number };
+          autoCatalogCandidate?: { brandName: string; productName: string };
+        }>;
+      };
+      expect(data.items[0]?.name).toBe('Proteinocean Protein Fusion 80');
+      expect(data.items[0]?.macros.kcal).toBe(118);
+      expect(data.items[0]?.isEstimated).toBe(true);
+      expect(data.items[0]?.autoCatalogCandidate).toEqual(
+        expect.objectContaining({
+          brandName: 'Proteinocean',
+          productName: 'Protein Fusion 80',
+        })
+      );
+    });
+
+    it('omits autoCatalogCandidate when matched product already exists in catalog', async () => {
+      process.env.GEMINI_API_KEY = 'test-gemini-key';
+      mockInteractionsCreate.mockResolvedValueOnce({
+        output_text: JSON.stringify({
+          title: 'Whey Shake',
+          suggestedCategory: 'antrenman_sonrasi',
+          items: [
+            {
+              name: 'Proteinocean Whey Protein',
+              amountText: '1 ölçek (25g)',
+              quantity: 1,
+              macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+              isEstimated: false,
+              confidence: 'high',
+              notes: 'Kayıtlı ürün makroları kullanıldı',
+              matchedCatalogProduct: {
+                brandName: 'Proteinocean',
+                productName: 'Whey Protein',
+              },
+              autoCatalogCandidate: {
+                brandName: 'Proteinocean',
+                productName: 'Whey Protein',
+                servingLabel: '1 ölçek (25g)',
+                macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+              },
+            },
+          ],
+          total: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+        }),
+      });
+
+      const res = await parseMealPost(
+        new Request('http://localhost/api/parse-meal', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '10.0.1.8',
+          },
+          body: JSON.stringify({
+            text: '1 ölçek Proteinocean Whey',
+            brands: [
+              {
+                id: 'brand_proteinocean',
+                name: 'Proteinocean',
+                products: [
+                  {
+                    id: 'prod_po_whey',
+                    name: 'Whey Protein',
+                    servingLabel: '1 ölçek (25g)',
+                    macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+                  },
+                ],
+              },
+            ],
+          }),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        items: Array<{ matchedProductId?: string; autoCatalogCandidate?: unknown }>;
+      };
+      expect(data.items[0]?.matchedProductId).toBe('prod_po_whey');
+      expect(data.items[0]?.autoCatalogCandidate).toBeUndefined();
+    });
   });
 });

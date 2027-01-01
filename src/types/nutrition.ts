@@ -15,6 +15,13 @@ export interface MacroValues {
   fat: number; // g
 }
 
+export interface SupplementCatalogCandidate {
+  brandName: string;
+  productName: string;
+  servingLabel: string; // Örn: "1 ölçek (30g)"
+  macros: MacroValues; // 1 servis başına değerler
+}
+
 export interface FoodItem {
   id: string;
   name: string;
@@ -24,6 +31,8 @@ export interface FoodItem {
   isEstimated?: boolean;
   confidence?: 'high' | 'medium' | 'low';
   notes?: string; // Örn: "Çiğ ağırlık varsayıldı"
+  matchedProductId?: string;
+  autoCatalogCandidate?: SupplementCatalogCandidate;
 }
 
 export interface MealEntry {
