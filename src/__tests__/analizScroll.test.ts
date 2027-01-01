@@ -1,0 +1,166 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import {
+  AnalizPageClient,
+  type AnalizInitialData,
+} from '@/components/AnalizPageClient';
+import type { MealEntry } from '@/types/nutrition';
+import type { BodyMeasurement, WorkoutSession } from '@/types/phase2';
+
+function makeMeal(date: string, kcal: number, protein: number, carb: number, fat: number): MealEntry {
+  return {
+    id: `m_${date}`,
+    date,
+    timestamp: `${date}T12:00:00.000Z`,
+    category: 'ogle',
+    title: 'Öğle',
+    items: [
+      {
+        id: `i_${date}`,
+        name: 'Tavuk Pilav',
+        amountText: '1 porsiyon',
+        quantity: 1,
+        macros: { kcal, protein, carb, fat },
+      },
+    ],
+    totalMacros: { kcal, protein, carb, fat },
+    source: 'manual',
+  };
+}
+
+const SAMPLE_WORKOUTS: WorkoutSession[] = [
+  {
+    id: 'wk_2026-12-30_push_1739',
+    date: '2026-12-30',
+    title: 'Push',
+    startTime: '17:39',
+    sets: [
+      {
+        id: 'wk_2026-12-30_push_1739::bench_press::1::normal',
+        exerciseName: 'Bench Press',
+        setIndex: 1,
+        setType: 'normal',
+        weightKg: 80,
+        reps: 8,
+        volumeKg: 640,
+      },
+    ],
+    totalVolumeKg: 640,
+    totalSets: 1,
+    exerciseCount: 1,
+  },
+];
+
+const SAMPLE_MEASUREMENTS: BodyMeasurement[] = [
+  {
+    id: 'meas_2026-12-30',
+    date: '2026-12-30',
+    weightKg: 82.4,
+    waistCm: 86.2,
+  },
+];
+
+const SAMPLE_DATA: AnalizInitialData = {
+  todayDate: '2027-01-01',
+  baseGoals: { kcal: 2400, protein: 160, carb: 260, fat: 70 },
+  entries: [
+    makeMeal('2026-12-26', 2300, 160, 240, 72),
+    makeMeal('2026-12-28', 2500, 175, 275, 70),
+    makeMeal('2026-12-30', 2550, 165, 295, 73),
+    makeMeal('2026-12-31', 2180, 158, 220, 68),
+    makeMeal('2027-01-01', 2250, 162, 235, 69),
+  ],
+  workouts: SAMPLE_WORKOUTS,
+  measurements: SAMPLE_MEASUREMENTS,
+  dayModes: {},
+  goalShiftConfig: { autoShiftEnabled: true, workoutExtraKcal: 200 },
+};
+
+describe('AnalizPageClient mobile scroll architecture and tabs', () => {
+  it('renders Beslenme tab with vertical scroll classes and zero overflow-hidden / h-screen locks', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'beslenme',
+        initialData: SAMPLE_DATA,
+      })
+    );
+
+    expect(html).toContain('aria-label="Beslenme analizi"');
+    expect(html).toMatch(/aria-selected="true"[^>]*>Beslenme<\/button>/);
+    expect(html).toContain('Gün Bazlı Kalori');
+    expect(html).toContain('P · K · Y Enerji Dağılımı');
+    expect(html).toContain('Gün Kırılımı &amp; Hedef Sapması');
+
+    // Required mobile scroll classes
+    expect(html).toContain('h-dvh');
+    expect(html).toContain('min-h-0');
+    expect(html).toContain('min-w-0');
+    expect(html).toContain('overflow-x-clip');
+    expect(html).toContain('overflow-y-auto');
+    expect(html).toContain('overscroll-y-contain');
+    expect(html).toContain('touch-pan-y');
+    expect(html).toContain('overflow-clip');
+
+    // Forbidden vertical scroll locks
+    expect(html).not.toContain('overflow-hidden');
+    expect(html).not.toContain('h-screen');
+
+    const source = readFileSync(
+      path.resolve(process.cwd(), 'src/components/AnalizPageClient.tsx'),
+      'utf8'
+    );
+    expect(source).not.toContain('overflow-hidden');
+    expect(source).not.toContain('h-screen');
+
+    const pageSource = readFileSync(
+      path.resolve(process.cwd(), 'src/app/analiz/page.tsx'),
+      'utf8'
+    );
+    expect(pageSource).not.toContain('overflow-hidden');
+    expect(pageSource).not.toContain('h-screen');
+  });
+
+  it('renders Genel and Hevy & Ölçüm tabs cleanly (empty and populated)', () => {
+    const genelHtml = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'genel',
+        initialData: SAMPLE_DATA,
+      })
+    );
+    expect(genelHtml).toContain('aria-label="Genel analiz"');
+    expect(genelHtml).toContain('7 Günlük Özet');
+    expect(genelHtml).toContain('Yalnızca 5 gün kayıtlı');
+    expect(genelHtml).not.toContain('overflow-hidden');
+
+    const hevyPopulatedHtml = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'hevy',
+        initialData: SAMPLE_DATA,
+      })
+    );
+    expect(hevyPopulatedHtml).toContain('aria-label="Hevy ve ölçüm analizi"');
+    expect(hevyPopulatedHtml).toContain('İdman / Dinlenme Günü Kırılımı (7 Gün)');
+    expect(hevyPopulatedHtml).toContain('Bench Press');
+    expect(hevyPopulatedHtml).toContain('Güncel Kilo');
+    expect(hevyPopulatedHtml).toContain('Bel Çevresi');
+    expect(hevyPopulatedHtml).not.toContain('overflow-hidden');
+
+    const hevyEmptyHtml = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'hevy',
+        initialData: {
+          todayDate: '2027-01-01',
+          entries: [],
+          workouts: [],
+          measurements: [],
+        },
+      })
+    );
+    expect(hevyEmptyHtml).toContain('Henüz Hevy veya ölçüm verisi yok');
+    expect(hevyEmptyHtml).toContain('href="/ayarlar#hevy-import"');
+    expect(hevyEmptyHtml).not.toContain('overflow-hidden');
+  });
+});

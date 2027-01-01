@@ -73,8 +73,120 @@ export interface ParsedSheet {
   date1904: boolean;
 }
 
+const CP1252_REVERSE_MAP: Record<number, number> = {
+  0x20ac: 0x80, // €
+  0x201a: 0x82, // ‚
+  0x0192: 0x83, // ƒ
+  0x201e: 0x84, // „
+  0x2026: 0x85, // …
+  0x2020: 0x86, // †
+  0x2021: 0x87, // ‡
+  0x02c6: 0x88, // ˆ
+  0x2030: 0x89, // ‰
+  0x0160: 0x8a, // Š
+  0x2039: 0x8b, // ‹
+  0x0152: 0x8c, // Œ
+  0x017d: 0x8e, // Ž
+  0x2018: 0x91, // ‘
+  0x2019: 0x92, // ’
+  0x201c: 0x93, // “
+  0x201d: 0x94, // ”
+  0x2022: 0x95, // •
+  0x2013: 0x96, // –
+  0x2014: 0x97, // —
+  0x02dc: 0x98, // ˜
+  0x2122: 0x99, // ™
+  0x0161: 0x9a, // š
+  0x203a: 0x9b, // ›
+  0x0153: 0x9c, // œ
+  0x017e: 0x9e, // ž
+  0x0178: 0x9f, // Ÿ
+};
+
+function charToSingleByte(ch: string): number | null {
+  const code = ch.charCodeAt(0);
+  if (code <= 0xff) return code;
+  return CP1252_REVERSE_MAP[code] ?? null;
+}
+
+function decodeUtf8AsCp1252Once(input: string): string {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    const b0 = charToSingleByte(input[i]!);
+    let seqLen = 0;
+    if (b0 !== null) {
+      if (b0 >= 0xc2 && b0 <= 0xdf) seqLen = 2;
+      else if (b0 >= 0xe0 && b0 <= 0xef) seqLen = 3;
+      else if (b0 >= 0xf0 && b0 <= 0xf4) seqLen = 4;
+    }
+
+    if (seqLen > 0 && i + seqLen <= input.length) {
+      const seqBytes = new Uint8Array(seqLen);
+      let valid = true;
+      seqBytes[0] = b0!;
+      for (let j = 1; j < seqLen; j += 1) {
+        const nextByte = charToSingleByte(input[i + j]!);
+        if (nextByte === null || nextByte < 0x80 || nextByte > 0xbf) {
+          valid = false;
+          break;
+        }
+        seqBytes[j] = nextByte;
+      }
+
+      if (valid) {
+        try {
+          out += decoder.decode(seqBytes);
+          i += seqLen;
+          continue;
+        } catch {
+          // Invalid UTF-8 sequence; leave original character untouched
+        }
+      }
+    }
+
+    out += input[i]!;
+    i += 1;
+  }
+
+  return out;
+}
+
+/**
+ * Repairs UTF-8 strings misdecoded as Windows-1252/Latin-1 (including double-encoding)
+ * and falls back for Excel/XML exports that stripped C1 control bytes (e.g. Åub -> Şub).
+ */
+export function repairMojibake(raw: string): string {
+  if (!raw) return raw;
+  // Fast path: pure ASCII strings cannot contain mojibake
+  if (!/[^\x00-\x7f]/.test(raw)) return raw;
+
+  // Pass 1: Algorithmic UTF-8-as-CP1252/Latin-1 decoder (up to 2 passes for double encoding)
+  let current = raw;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const decoded = decodeUtf8AsCp1252Once(current);
+    if (decoded === current) break;
+    current = decoded;
+  }
+
+  // Pass 2: Fallback for stripped C1 control bytes (0x80..0x9F dropped in XML/CSV)
+  current = current.replace(/\u00c2(?=[\s\u00a0])/g, '');
+  current = current.replace(/\u00c5/g, (_match, offset: number, source: string) => {
+    const prev = offset > 0 ? source[offset - 1]! : '';
+    return /[a-zçğıöşü]/.test(prev) ? 'ş' : 'Ş';
+  });
+  current = current.replace(/\u00c4/g, (_match, offset: number, source: string) => {
+    const prev = offset > 0 ? source[offset - 1]! : '';
+    return /[A-Za-zÇĞİÖŞÜçğıöşü]/.test(prev) ? 'ğ' : 'Ğ';
+  });
+
+  return current;
+}
+
 export function foldTurkish(raw: string): string {
-  return raw
+  return repairMojibake(raw)
     .replace(/İ/g, 'i')
     .replace(/I/g, 'i')
     .replace(/ı/g, 'i')
@@ -244,7 +356,7 @@ export function normalizeImportDate(
   }
 
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.replace(/\uFEFF/g, '').trim();
+  const trimmed = repairMojibake(raw.replace(/\uFEFF/g, '')).trim();
   if (!trimmed) return null;
 
   // Numeric Excel serial passed as string
@@ -272,9 +384,13 @@ export function normalizeImportDate(
     return options?.preferMDY ? formatYmd(y, a, b) : formatYmd(y, b, a);
   }
 
-  const folded = foldTurkish(trimmed).replace(/,/g, ' ').replace(/\s+/g, ' ');
+  const folded = foldTurkish(trimmed)
+    .replace(/,/g, ' ')
+    .replace(/\./g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
-  // Day Month Year: "24 Dec 2026 18:30", "5 Ocak 2027", "15 sub 2026"
+  // Day Month Year: "22 Oca 2024 00:00", "22 Oca. 2024 00:00", "30 Ara 2026 17:39", "15 sub 2024"
   const dayMonthMatch = folded.match(/^(\d{1,2})\s+([a-z]+)\s+(\d{2,4})(?:\s.*)?$/);
   if (dayMonthMatch) {
     const month = MONTH_MAP[dayMonthMatch[2] ?? ''];
@@ -334,6 +450,24 @@ export function extractTimeFromRawDate(raw: unknown): string | undefined {
   return undefined;
 }
 
+function countDelimitersOutsideQuotes(line: string): { ',': number; ';': number; '\t': number } {
+  const counts = { ',': 0, ';': 0, '\t': 0 };
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (!inQuotes && (ch === ',' || ch === ';' || ch === '\t')) {
+      counts[ch] += 1;
+    }
+  }
+  return counts;
+}
+
 function detectDelimiter(text: string): ',' | ';' | '\t' {
   const sampleLines = text
     .split(/\r\n|\r|\n/)
@@ -341,21 +475,19 @@ function detectDelimiter(text: string): ',' | ';' | '\t' {
     .filter((line) => line.length > 0)
     .slice(0, 5);
 
+  const firstLine = sampleLines[0];
+  if (firstLine) {
+    const firstCounts = countDelimitersOutsideQuotes(firstLine);
+    if (firstCounts[';'] > 0 && firstCounts[','] === 0) return ';';
+    if (firstCounts['\t'] > 0 && firstCounts[','] === 0 && firstCounts[';'] === 0) return '\t';
+  }
+
   const counts = { ',': 0, ';': 0, '\t': 0 };
   for (const line of sampleLines) {
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i];
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          i += 1;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (!inQuotes && (ch === ',' || ch === ';' || ch === '\t')) {
-        counts[ch] += 1;
-      }
-    }
+    const lineCounts = countDelimitersOutsideQuotes(line);
+    counts[','] += lineCounts[','];
+    counts[';'] += lineCounts[';'];
+    counts['\t'] += lineCounts['\t'];
   }
 
   if (counts[';'] > counts[','] && counts[';'] >= counts['\t']) return ';';
@@ -364,7 +496,7 @@ function detectDelimiter(text: string): ',' | ';' | '\t' {
 }
 
 export function parseCsvMatrix(rawText: string): string[][] {
-  const text = rawText.replace(/^\uFEFF/, '');
+  const text = repairMojibake(rawText.replace(/^\uFEFF/, ''));
   if (!text.trim()) return [];
 
   const delimiter = detectDelimiter(text);
@@ -416,6 +548,44 @@ export function parseCsvMatrix(rawText: string): string[][] {
   }
 
   return rows.filter((r) => r.some((c) => c.trim().length > 0));
+}
+
+/**
+ * Expands `.xlsx` sheets where raw CSV lines were pasted/imported into a single column
+ * (e.g. `date,"weight_kg","waist_cm"` or `title,"start_time",...` inside column A).
+ */
+export function expandCsvInXlsxRows(
+  rows: readonly (readonly string[])[]
+): string[][] {
+  const nonEmptyRows = rows.filter((r) => r.some((c) => c.trim().length > 0));
+  if (nonEmptyRows.length === 0) return [];
+
+  const sample = nonEmptyRows.slice(0, 10);
+  const countNonEmptyCells = (row: readonly string[]): number =>
+    row.reduce((acc, cell) => (cell.trim().length > 0 ? acc + 1 : acc), 0);
+
+  if (countNonEmptyCells(sample[0]!) > 1) {
+    return rows.map((r) => [...r]);
+  }
+
+  const singleCellCount = sample.filter((r) => countNonEmptyCells(r) <= 1).length;
+  if (singleCellCount / sample.length < 0.8) {
+    return rows.map((r) => [...r]);
+  }
+
+  const lines = nonEmptyRows.map((row) => {
+    const filled = row.filter((c) => c.trim().length > 0);
+    if (filled.length === 1) return filled[0]!;
+    return filled.join(',');
+  });
+
+  const expanded = parseCsvMatrix(lines.join('\n'));
+  const maxWidth = expanded.reduce((max, r) => Math.max(max, r.length), 0);
+  if (maxWidth >= 2) {
+    return expanded;
+  }
+
+  return rows.map((r) => [...r]);
 }
 
 // --- Zero-dependency XLSX (ZIP + OOXML) parser ---
@@ -619,7 +789,7 @@ function parseSharedStringsXml(xml: string): string[] {
     while ((tMatch = tRegex.exec(inner)) !== null) {
       text += decodeXmlEntities(tMatch[1] ?? '');
     }
-    result.push(text);
+    result.push(repairMojibake(text));
   }
 
   return result;
@@ -714,6 +884,7 @@ function parseWorksheetXml(
         while ((tMatch = tRegex.exec(inner)) !== null) {
           value += decodeXmlEntities(tMatch[1] ?? '');
         }
+        value = repairMojibake(value);
       } else {
         const vMatch = inner.match(/<(?:\w+:)?v(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?v>/);
         const rawVal = vMatch ? decodeXmlEntities(vMatch[1] ?? '') : '';
@@ -733,6 +904,8 @@ function parseWorksheetXml(
           const serial = Number(rawVal);
           const parsed = excelSerialToParts(serial, date1904);
           value = parsed ? (parsed.time ? `${parsed.date} ${parsed.time}` : parsed.date) : rawVal;
+        } else if (cellType === 'str') {
+          value = repairMojibake(rawVal);
         } else {
           value = rawVal;
         }
@@ -846,7 +1019,8 @@ export async function parseXlsxSheets(
   for (const def of sheetDefs) {
     const xml = await readEntryText(def.path);
     if (!xml) continue;
-    const rows = parseWorksheetXml(xml, sharedStrings, dateStyleIndices, date1904);
+    const rawRows = parseWorksheetXml(xml, sharedStrings, dateStyleIndices, date1904);
+    const rows = expandCsvInXlsxRows(rawRows);
     if (rows.length > 0) {
       sheets.push({ name: def.name, rows, date1904 });
     }
@@ -1018,15 +1192,16 @@ export function parseWorkoutRows(
   rows: readonly (readonly string[])[],
   options?: { sourceFile?: string; date1904?: boolean }
 ): WorkoutSession[] {
-  if (rows.length < 2) return [];
+  const expandedRows = expandCsvInXlsxRows(rows);
+  if (expandedRows.length < 2) return [];
 
   let bestHeaderIdx = -1;
   let bestScore = -1;
   let bestColMap = new Map<WorkoutField, number>();
 
-  const scanLimit = Math.min(10, rows.length);
+  const scanLimit = Math.min(10, expandedRows.length);
   for (let r = 0; r < scanLimit; r += 1) {
-    const row = rows[r] ?? [];
+    const row = expandedRows[r] ?? [];
     const colMap = new Map<WorkoutField, number>();
     row.forEach((cell, idx) => {
       const field = matchWorkoutField(cell);
@@ -1065,11 +1240,19 @@ export function parseWorkoutRows(
   if (bestHeaderIdx === -1) return [];
 
   const dateCol = bestColMap.get('date')!;
-  const rawDateSamples = rows
+  const rawDateSamples = expandedRows
     .slice(bestHeaderIdx + 1)
     .map((r) => r[dateCol] ?? '')
     .filter(Boolean);
   const preferMDY = detectPreferMdy(rawDateSamples);
+
+  const setIndexCol = bestColMap.get('setIndex');
+  const isZeroBasedSetIndex =
+    setIndexCol !== undefined &&
+    expandedRows.slice(bestHeaderIdx + 1).some((r) => {
+      const parsed = parseFlexibleNumber(r[setIndexCol] ?? '');
+      return parsed === 0;
+    });
 
   const sessionsMap = new Map<string, WorkoutSession>();
   const exerciseSeqCounter = new Map<string, number>();
@@ -1079,8 +1262,8 @@ export function parseWorkoutRows(
     return idx === undefined ? '' : (row[idx] ?? '').trim();
   };
 
-  for (let r = bestHeaderIdx + 1; r < rows.length; r += 1) {
-    const row = rows[r] ?? [];
+  for (let r = bestHeaderIdx + 1; r < expandedRows.length; r += 1) {
+    const row = expandedRows[r] ?? [];
     const rawDate = readCell(row, 'date');
     const date = normalizeImportDate(rawDate, { date1904: options?.date1904, preferMDY });
     if (!date) continue;
@@ -1154,7 +1337,7 @@ export function parseWorkoutRows(
       const nextSeq = (exerciseSeqCounter.get(seqKey) ?? 0) + 1;
       const setIndex =
         expandedCount === 1 && explicitSetIndex !== null && explicitSetIndex >= 0
-          ? Math.round(explicitSetIndex) + (explicitSetIndex === 0 ? 1 : 0)
+          ? Math.round(explicitSetIndex) + (isZeroBasedSetIndex ? 1 : 0)
           : nextSeq;
       exerciseSeqCounter.set(seqKey, Math.max(nextSeq, setIndex));
 
@@ -1246,14 +1429,57 @@ const MEASUREMENT_HEADER_ALIASES: Record<MeasurementHeaderField, string[]> = {
   chestCm: ['chest cm', 'chest', 'gogus cm', 'gogus', 'gogus cevresi'],
   hipCm: ['hip cm', 'hip', 'hips cm', 'hips', 'kalca cm', 'kalca', 'kalca cevresi'],
   neckCm: ['neck cm', 'neck', 'boyun cm', 'boyun', 'boyun cevresi'],
-  armCm: ['arm cm', 'arm', 'biceps cm', 'biceps', 'kol cm', 'kol', 'kol cevresi'],
-  thighCm: ['thigh cm', 'thigh', 'bacak cm', 'bacak', 'uyluk cm', 'uyluk'],
+  armCm: [
+    'arm cm',
+    'arm',
+    'bicep cm',
+    'biceps cm',
+    'bicep',
+    'biceps',
+    'left bicep cm',
+    'right bicep cm',
+    'kol cm',
+    'kol',
+    'kol cevresi',
+  ],
+  thighCm: [
+    'thigh cm',
+    'thigh',
+    'left thigh cm',
+    'right thigh cm',
+    'bacak cm',
+    'bacak',
+    'uyluk cm',
+    'uyluk',
+  ],
   notes: ['notes', 'note', 'not', 'notlar', 'aciklama'],
 };
+
+function isWorkoutExclusiveHeader(headerCell: string): boolean {
+  const key = normalizeHeaderKey(headerCell);
+  if (!key) return false;
+  return (
+    key.includes('exercise') ||
+    key.includes('hareket') ||
+    key.includes('egzersiz') ||
+    key === 'reps' ||
+    key === 'rep' ||
+    key.includes('tekrar') ||
+    key.includes('set index') ||
+    key.includes('set order') ||
+    key.includes('set type') ||
+    key.includes('set sayisi') ||
+    key.includes('set tipi') ||
+    key.includes('set turu')
+  );
+}
 
 function matchMeasurementField(headerCell: string): MeasurementHeaderField | null {
   const key = normalizeHeaderKey(headerCell);
   if (!key) return null;
+
+  // Exclude forearm columns so they never overwrite bicep/arm measurements
+  if (key.includes('forearm') || key.includes('on kol')) return null;
 
   const order: MeasurementHeaderField[] = [
     'weightLbs',
@@ -1289,7 +1515,7 @@ function matchMeasurementField(headerCell: string): MeasurementHeaderField | nul
   if (key.includes('gogus') || key.includes('chest')) return 'chestCm';
   if (key.includes('kalca') || key.includes('hip')) return 'hipCm';
   if (key.includes('boyun') || key.includes('neck')) return 'neckCm';
-  if (key.includes('biceps') || key.includes('kol') || key.includes('arm')) return 'armCm';
+  if (key.includes('bicep') || key.includes('kol') || /\barm\b/.test(key)) return 'armCm';
   if (key.includes('bacak') || key.includes('uyluk') || key.includes('thigh')) return 'thighCm';
   if (key.includes('tarih') || key.includes('date')) return 'date';
   if (key.includes('not') || key.includes('aciklama')) return 'notes';
@@ -1365,20 +1591,29 @@ export function parseMeasurementRows(
   rows: readonly (readonly string[])[],
   options?: { date1904?: boolean }
 ): BodyMeasurement[] {
-  if (rows.length < 2) return [];
+  const expandedRows = expandCsvInXlsxRows(rows);
+  if (expandedRows.length < 2) return [];
 
   let bestHeaderIdx = -1;
   let bestScore = -1;
-  let bestColMap = new Map<MeasurementHeaderField, number>();
+  let bestColMap = new Map<MeasurementHeaderField, number[]>();
 
-  const scanLimit = Math.min(10, rows.length);
+  const scanLimit = Math.min(10, expandedRows.length);
   for (let r = 0; r < scanLimit; r += 1) {
-    const row = rows[r] ?? [];
-    const colMap = new Map<MeasurementHeaderField, number>();
+    const row = expandedRows[r] ?? [];
+    if (row.some((cell) => isWorkoutExclusiveHeader(cell))) {
+      continue;
+    }
+
+    const colMap = new Map<MeasurementHeaderField, number[]>();
     row.forEach((cell, idx) => {
       const field = matchMeasurementField(cell);
-      if (field && !colMap.has(field)) {
-        colMap.set(field, idx);
+      if (!field) return;
+      const existing = colMap.get(field);
+      if (existing) {
+        existing.push(idx);
+      } else {
+        colMap.set(field, [idx]);
       }
     });
 
@@ -1401,8 +1636,8 @@ export function parseMeasurementRows(
 
   if (bestHeaderIdx === -1) return [];
 
-  const dateCol = bestColMap.get('date')!;
-  const rawDateSamples = rows
+  const dateCol = bestColMap.get('date')![0]!;
+  const rawDateSamples = expandedRows
     .slice(bestHeaderIdx + 1)
     .map((r) => r[dateCol] ?? '')
     .filter(Boolean);
@@ -1410,8 +1645,8 @@ export function parseMeasurementRows(
 
   const byDate = new Map<string, BodyMeasurement>();
 
-  for (let r = bestHeaderIdx + 1; r < rows.length; r += 1) {
-    const row = rows[r] ?? [];
+  for (let r = bestHeaderIdx + 1; r < expandedRows.length; r += 1) {
+    const row = expandedRows[r] ?? [];
     const rawDate = row[dateCol] ?? '';
     const date = normalizeImportDate(rawDate, { date1904: options?.date1904, preferMDY });
     if (!date) continue;
@@ -1423,8 +1658,8 @@ export function parseMeasurementRows(
 
     let updatedAny = false;
 
-    const metricNameIdx = bestColMap.get('metricName');
-    const metricValIdx = bestColMap.get('metricValue');
+    const metricNameIdx = bestColMap.get('metricName')?.[0];
+    const metricValIdx = bestColMap.get('metricValue')?.[0];
     if (metricNameIdx !== undefined && metricValIdx !== undefined) {
       const metricLabel = row[metricNameIdx] ?? '';
       const rawVal = row[metricValIdx] ?? '';
@@ -1434,16 +1669,35 @@ export function parseMeasurementRows(
       }
     }
 
-    for (const [field, colIdx] of bestColMap.entries()) {
+    for (const [field, colIndices] of bestColMap.entries()) {
       if (field === 'date' || field === 'metricName' || field === 'metricValue') {
         continue;
       }
-      const cell = (row[colIdx] ?? '').trim();
-      if (!cell) continue;
       if (field === 'notes') {
-        record.notes = cell;
-      } else if (assignMeasurementMetric(record, field, cell)) {
-        updatedAny = true;
+        const noteParts = colIndices
+          .map((idx) => (row[idx] ?? '').trim())
+          .filter(Boolean);
+        if (noteParts.length > 0) {
+          record.notes = noteParts.join(' | ');
+        }
+        continue;
+      }
+
+      const validValues: number[] = [];
+      for (const colIdx of colIndices) {
+        const cell = (row[colIdx] ?? '').trim();
+        if (!cell) continue;
+        const num = parseFlexibleNumber(cell);
+        if (num !== null && num > 0) {
+          validValues.push(num);
+        }
+      }
+
+      if (validValues.length > 0) {
+        const averaged = validValues.reduce((sum, v) => sum + v, 0) / validValues.length;
+        if (assignMeasurementMetric(record, field, String(averaged))) {
+          updatedAny = true;
+        }
       }
     }
 

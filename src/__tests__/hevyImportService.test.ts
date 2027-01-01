@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  expandCsvInXlsxRows,
   extractTimeFromRawDate,
   mergeBodyMeasurements,
   mergeWorkoutSessions,
@@ -12,6 +13,7 @@ import {
   parseWorkoutRows,
   parseWorkoutsFile,
   parseXlsxSheets,
+  repairMojibake,
 } from '@/services/hevyImportService';
 import {
   LocalStorageNutritionService,
@@ -399,3 +401,186 @@ describe('hevyImportService pure-TS XLSX parser & storage integration', () => {
     await expect(parseXlsxSheets(ole2)).rejects.toThrow(/\.xls/i);
   });
 });
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildSingleColumnSheetXml(lines: readonly string[]): string {
+  const rowsXml = lines
+    .map(
+      (line, idx) =>
+        `<row r="${idx + 1}"><c r="A${idx + 1}" t="inlineStr"><is><t>${escapeXml(line)}</t></is></c></row>`
+    )
+    .join('');
+  return `<worksheet><sheetData>${rowsXml}</sheetData></worksheet>`;
+}
+
+describe('hevyImportService mojibake, Turkish dates, and CSV-in-XLSX', () => {
+  it('repairs CP1252/Latin-1 mojibake and stripped-C1 bytes without corrupting clean text', () => {
+    expect(repairMojibake('Ä°dmanlar')).toBe('İdmanlar');
+    expect(repairMojibake('ÅÄ±nav')).toBe('Şınav');
+    expect(repairMojibake('GÃ¶ÄŸÃ¼s')).toBe('Göğüs');
+    expect(repairMojibake('Åžubat')).toBe('Şubat');
+    expect(repairMojibake('Ã‡arÅŸamba')).toBe('Çarşamba');
+    expect(repairMojibake('Ã–lÃ§Ã¼mler')).toBe('Ölçümler');
+    expect(repairMojibake('15 Åub 2024, 00:00')).toBe('15 Şub 2024, 00:00');
+    expect(repairMojibake('12 AÄu 2024, 00:00')).toBe('12 Ağu 2024, 00:00');
+    expect(repairMojibake('Bench Press 80 kg — Şınav & Göğüs')).toBe(
+      'Bench Press 80 kg — Şınav & Göğüs'
+    );
+  });
+
+  it('normalizes all 12 Turkish month abbreviations including timed and mojibake strings', () => {
+    const cases: Array<[string, string]> = [
+      ['22 Oca 2024, 00:00', '2024-01-22'],
+      ['22 Oca. 2024, 00:00', '2024-01-22'],
+      ['15 Åub 2024, 00:00', '2024-02-15'],
+      ['03 Mar 2025, 09:15', '2025-03-03'],
+      ['10 Nis 2025, 14:20', '2025-04-10'],
+      ['19 May 2025, 18:00', '2025-05-19'],
+      ['07 Haz 2025, 07:30', '2025-06-07'],
+      ['21 Tem 2025, 12:00', '2025-07-21'],
+      ['12 AÄŸu 2024, 00:00', '2024-08-12'],
+      ['05 Eyl 2025, 16:45', '2025-09-05'],
+      ['18 Eki 2025, 20:10', '2025-10-18'],
+      ['29 Kas 2026, 11:05', '2026-11-29'],
+      ['30 Ara 2026, 17:39', '2026-12-30'],
+    ];
+
+    for (const [raw, expected] of cases) {
+      expect(normalizeImportDate(raw)).toBe(expected);
+    }
+
+    expect(extractTimeFromRawDate('22 Oca 2024, 00:00')).toBe('00:00');
+    expect(extractTimeFromRawDate('30 Ara 2026, 17:39')).toBe('17:39');
+  });
+
+  it('keeps normal multi-column and single-column note sheets unchanged in expandCsvInXlsxRows', () => {
+    const multiCol = [
+      ['Tarih', 'Kilo'],
+      ['2026-12-30', '82.1'],
+    ];
+    expect(expandCsvInXlsxRows(multiCol)).toEqual(multiCol);
+
+    const singleNote = [['Alışveriş notu'], ['Yulaf al']];
+    expect(expandCsvInXlsxRows(singleNote)).toEqual(singleNote);
+  });
+
+  it('parses single-column CSV-in-XLSX ölçümler.xlsx (in sheet), strips 00:00, averages bilateral arms/thighs, ignores forearms, and dedupes', async () => {
+    const csvLines = [
+      'date,"weight_kg","body_fat_percent","neck_cm","shoulder_cm","chest_cm","left_bicep_cm","right_bicep_cm","left_forearm_cm","right_forearm_cm","abdomen_cm","waist_cm","hips_cm","left_thigh_cm","right_thigh_cm","left_calf_cm","right_calf_cm"',
+      '"22 Oca 2024, 00:00",84.5,16.2,39,120,104,38.0,39.0,30.5,31.0,89,87.5,99,59.0,60.0,38,38.5',
+      '"15 Åub 2024, 00:00",82.0,15.0,38.5,119,103,38.5,,30.0,30.0,87,85.0,98,,59.5,38,38',
+    ];
+
+    const zipBytes = await buildMinimalZip({
+      'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="in" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>`,
+      'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>`,
+      'xl/worksheets/sheet1.xml': buildSingleColumnSheetXml(csvLines),
+    });
+
+    const measFile = new File([Uint8Array.from(zipBytes)], 'ölçümler.xlsx');
+    const measurements = await parseMeasurementsFile(measFile);
+
+    expect(measurements).toHaveLength(2);
+    const feb15 = measurements.find((m) => m.date === '2024-02-15')!;
+    expect(feb15).toMatchObject({
+      id: 'meas_2024-02-15',
+      date: '2024-02-15',
+      weightKg: 82,
+      waistCm: 85,
+      bodyFatPercent: 15,
+      neckCm: 38.5,
+      chestCm: 103,
+      hipCm: 98,
+      armCm: 38.5,
+      thighCm: 59.5,
+    });
+
+    const jan22 = measurements.find((m) => m.date === '2024-01-22')!;
+    expect(jan22).toMatchObject({
+      id: 'meas_2024-01-22',
+      date: '2024-01-22',
+      weightKg: 84.5,
+      waistCm: 87.5,
+      armCm: 38.5, // avg of 38.0 and 39.0, NOT overwritten by forearm 30.5/31.0
+      thighCm: 59.5, // avg of 59.0 and 60.0
+    });
+
+    const repeat = mergeBodyMeasurements(measurements, measurements);
+    expect(repeat.added).toBe(0);
+    expect(repeat.updated).toBe(0);
+    expect(repeat.unchanged).toBe(2);
+  });
+
+  it('parses single-column CSV-in-XLSX idmanlar.xlsx with mojibake TR text and timed TR dates, and separates multi-sheet workbooks', async () => {
+    const workoutLines = [
+      'title,"start_time","end_time","description","exercise_title","superset_id","exercise_notes","set_index","set_type","weight_kg","reps","distance_km","duration_seconds","rpe"',
+      '"GÃ¶ÄŸÃ¼s","30 Ara 2026, 17:39","30 Ara 2026, 18:30","","ÅÄ±nav","","",0,"normal",20,15,,,8',
+      '"GÃ¶ÄŸÃ¼s","30 Ara 2026, 17:39","30 Ara 2026, 18:30","","ÅÄ±nav","","",1,"normal",20,12,,,8.5',
+    ];
+    const measurementLines = [
+      'date,"weight_kg","waist_cm"',
+      '"22 Oca 2024, 00:00",83.4,86.1',
+    ];
+
+    const multiZip = await buildMinimalZip({
+      'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets>
+            <sheet name="in" sheetId="1" r:id="rId1"/>
+            <sheet name="Ölçümler" sheetId="2" r:id="rId2"/>
+          </sheets>
+        </workbook>`,
+      'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
+        </Relationships>`,
+      'xl/worksheets/sheet1.xml': buildSingleColumnSheetXml(workoutLines),
+      'xl/worksheets/sheet2.xml': buildSingleColumnSheetXml(measurementLines),
+    });
+
+    const workouts = await parseWorkoutsFile(
+      new File([Uint8Array.from(multiZip)], 'idmanlar.xlsx')
+    );
+    expect(workouts).toHaveLength(1);
+    expect(workouts[0]?.date).toBe('2026-12-30');
+    expect(workouts[0]?.startTime).toBe('17:39');
+    expect(workouts[0]?.title).toBe('Göğüs');
+    expect(workouts[0]?.sets[0]?.exerciseName).toBe('Şınav');
+    expect(workouts[0]?.totalSets).toBe(2);
+    expect(workouts[0]?.totalVolumeKg).toBe(540);
+
+    const repeatW = mergeWorkoutSessions(workouts, workouts);
+    expect(repeatW.added).toBe(0);
+    expect(repeatW.updated).toBe(0);
+    expect(repeatW.unchanged).toBe(1);
+
+    // Ensure workout sheet is NOT mistakenly parsed as measurements
+    const measurements = await parseMeasurementsFile(
+      new File([Uint8Array.from(multiZip)], 'ölçümler.xlsx')
+    );
+    expect(measurements).toHaveLength(1);
+    expect(measurements[0]).toMatchObject({
+      id: 'meas_2024-01-22',
+      date: '2024-01-22',
+      weightKg: 83.4,
+      waistCm: 86.1,
+    });
+  });
+});
+

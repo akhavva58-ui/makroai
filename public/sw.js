@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makroai-static-v4';
+const CACHE_NAME = 'makroai-static-v5';
 const PRECACHE_URLS = [
   '/manifest.json',
   '/icons/icon-192.png',
