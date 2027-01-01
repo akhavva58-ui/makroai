@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
 import {
+  CheckCircle2,
   Loader2,
   Mic,
   PenLine,
@@ -12,7 +14,7 @@ import {
 
 interface InputBarProps {
   text: string;
-  onTextChange: (value: string) => void;
+  onTextChange: Dispatch<SetStateAction<string>>;
   onParse: () => Promise<void>;
   onOpenManual: () => void;
   onNotifyError: (message: string) => void;
@@ -26,8 +28,12 @@ const PREFERRED_MIME_TYPES = [
   'audio/webm;codecs=opus',
   'audio/webm',
   'audio/mp4',
-  'audio/aac',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
 ];
+
+const MIN_RECORDING_DURATION_MS = 800;
+const RECORDER_TIMESLICE_MS = 250;
 
 function detectSupportedMimeType(): string {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
@@ -52,9 +58,32 @@ function formatDuration(seconds: number): string {
 
 function mimeToFilename(mimeType: string): string {
   const lower = mimeType.toLowerCase();
-  if (lower.includes('mp4') || lower.includes('aac')) return 'recording.m4a';
-  if (lower.includes('ogg')) return 'recording.ogg';
+  if (lower.includes('m4a')) return 'recording.m4a';
+  if (lower.includes('mp4') || lower.includes('aac')) return 'recording.mp4';
+  if (lower.includes('ogg') || lower.includes('opus')) return 'recording.ogg';
+  if (lower.includes('wav')) return 'recording.wav';
   return 'recording.webm';
+}
+
+async function acquireAudioStream(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === 'OverconstrainedError' || err.name === 'TypeError')
+    ) {
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    throw err;
+  }
 }
 
 export function InputBar({
@@ -71,17 +100,17 @@ export function InputBar({
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showRecordBanner, setShowRecordBanner] = useState(false);
+  const [transcribeReadyNotice, setTranscribeReadyNotice] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const chunkMimeRef = useRef<string>('');
+  const recordingStartedAtRef = useRef<number>(0);
   const timerRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
-  const latestTextRef = useRef(text);
   const handledSignalRef = useRef(0);
-
-  latestTextRef.current = text;
 
   const stopTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -123,9 +152,9 @@ export function InputBar({
   }, [stopTimer, releaseTracks]);
 
   const transcribeBlob = useCallback(
-    async (blob: Blob, mimeType: string) => {
-      if (blob.size === 0) {
-        onNotifyError('Ses kaydı boş görünüyor. Lütfen tekrar deneyin.');
+    async (blob: Blob, mimeType: string, durationMs: number) => {
+      if (durationMs < MIN_RECORDING_DURATION_MS || blob.size === 0) {
+        onNotifyError('Kayıt çok kısa, biraz daha net konuş');
         return;
       }
 
@@ -133,6 +162,7 @@ export function InputBar({
       try {
         const formData = new FormData();
         formData.append('file', blob, mimeToFilename(mimeType));
+        formData.append('durationMs', String(Math.round(durationMs)));
 
         const response = await fetch('/api/transcribe', {
           method: 'POST',
@@ -159,10 +189,13 @@ export function InputBar({
           return;
         }
 
-        // Two-step voice input: append text to textarea and DO NOT auto-parse.
-        const current = latestTextRef.current.trim();
-        onTextChange(current ? `${current} ${transcript}` : transcript);
-        onNotifyInfo('Metin eklendi. Kontrol edip "Hesapla" ile analiz edin.');
+        // Two-step voice input: append non-destructively and DO NOT auto-parse.
+        onTextChange((prev) => {
+          const trimmedPrev = prev.trimEnd();
+          return trimmedPrev ? `${trimmedPrev} ${transcript}` : transcript;
+        });
+        setTranscribeReadyNotice(true);
+        onNotifyInfo('Ses metne aktarıldı — kontrol edip "Hesapla (AI)" ile analiz edin.');
         window.setTimeout(() => textareaRef.current?.focus(), 60);
       } catch {
         onNotifyError('Bağlantı hatası nedeniyle ses çözümlenemedi.');
@@ -191,10 +224,11 @@ export function InputBar({
       }
 
       setShowRecordBanner(false);
+      setTranscribeReadyNotice(false);
       cancelledRef.current = false;
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await acquireAudioStream();
         streamRef.current = stream;
 
         const preferredMime = detectSupportedMimeType();
@@ -202,12 +236,15 @@ export function InputBar({
           ? new MediaRecorder(stream, { mimeType: preferredMime })
           : new MediaRecorder(stream);
 
-        const actualMime = recorder.mimeType || preferredMime || 'audio/webm';
         chunksRef.current = [];
+        chunkMimeRef.current = '';
         mediaRecorderRef.current = recorder;
 
         recorder.ondataavailable = (event) => {
           if (event.data && event.data.size > 0) {
+            if (!chunkMimeRef.current && event.data.type) {
+              chunkMimeRef.current = event.data.type;
+            }
             chunksRef.current.push(event.data);
           }
         };
@@ -217,13 +254,17 @@ export function InputBar({
           releaseTracks();
           setIsRecording(false);
           setElapsedSec(0);
+          const durationMs = Math.max(0, Date.now() - recordingStartedAtRef.current);
           const chunks = chunksRef.current;
+          const finalMime =
+            chunkMimeRef.current || recorder.mimeType || preferredMime || 'audio/webm';
           chunksRef.current = [];
+          chunkMimeRef.current = '';
           mediaRecorderRef.current = null;
 
           if (cancelledRef.current) return;
-          const audioBlob = new Blob(chunks, { type: actualMime });
-          void transcribeBlob(audioBlob, actualMime);
+          const audioBlob = new Blob(chunks, { type: finalMime });
+          void transcribeBlob(audioBlob, finalMime, durationMs);
         };
 
         recorder.onerror = () => {
@@ -231,10 +272,13 @@ export function InputBar({
           releaseTracks();
           setIsRecording(false);
           setElapsedSec(0);
+          chunksRef.current = [];
+          chunkMimeRef.current = '';
           onNotifyError('Kayıt sırasında bir mikrofon hatası oluştu.');
         };
 
-        recorder.start(250);
+        recordingStartedAtRef.current = Date.now();
+        recorder.start(RECORDER_TIMESLICE_MS);
         setIsRecording(true);
         setElapsedSec(0);
         timerRef.current = window.setInterval(() => {
@@ -265,6 +309,13 @@ export function InputBar({
   const stopRecording = useCallback(() => {
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
+      try {
+        if (typeof recorder.requestData === 'function') {
+          recorder.requestData();
+        }
+      } catch {
+        // Some browsers throw if no buffered data is available yet
+      }
       try {
         recorder.stop();
       } catch {
@@ -323,6 +374,26 @@ export function InputBar({
             <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" aria-hidden="true" />
             Ses metne dönüştürülüyor...
           </div>
+        ) : transcribeReadyNotice && hasText ? (
+          <div
+            role="status"
+            className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 pl-3 pr-1.5 py-1 text-xs font-medium text-emerald-200"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+              <span className="truncate">
+                Ses metne aktarıldı — kontrol edip &apos;Hesapla (AI)&apos; ile analiz edin
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setTranscribeReadyNotice(false)}
+              aria-label="Bilgi mesajını kapat"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-emerald-300 transition-colors hover:bg-emerald-500/20"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         ) : null}
 
         <div className="flex items-end gap-2">
@@ -340,7 +411,10 @@ export function InputBar({
             {hasText && !isParsing ? (
               <button
                 type="button"
-                onClick={() => onTextChange('')}
+                onClick={() => {
+                  setTranscribeReadyNotice(false);
+                  onTextChange('');
+                }}
                 aria-label="Metni temizle"
                 className="mb-1.5 mr-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors hover:bg-white/[0.08] hover:text-zinc-100"
               >
@@ -400,7 +474,10 @@ export function InputBar({
           {hasText ? (
             <button
               type="button"
-              onClick={() => void onParse()}
+              onClick={() => {
+                setTranscribeReadyNotice(false);
+                void onParse();
+              }}
               disabled={isBusy}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 active:scale-[0.98] disabled:opacity-60"
             >

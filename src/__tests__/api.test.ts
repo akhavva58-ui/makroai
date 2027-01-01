@@ -66,17 +66,25 @@ describe('API routes', () => {
       expect(data.error).toContain('boş');
     });
 
-    it('forwards audio to Groq Whisper with Turkish language and returns trimmed text', async () => {
+    it('forwards audio to Groq Whisper with exact Turkish params and returns trimmed text', async () => {
       process.env.GROQ_API_KEY = 'test-groq-key';
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-        new Response(JSON.stringify({ text: '  200 gram tavuk göğsü  ' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      let capturedForm: FormData | null = null;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) => {
+        capturedForm = init?.body instanceof FormData ? init.body : null;
+        return new Response(
+          JSON.stringify({ text: '  200 gram tavuk göğsü  ', duration: 2.4, segments: [] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      });
 
+      // Valid MP4 ftyp header with M4A brand
+      const m4aBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]);
       const form = new FormData();
-      form.append('file', new Blob(['audio-data'], { type: 'audio/mp4' }), 'rec.m4a');
+      form.append('file', new Blob([m4aBytes], { type: 'audio/mp4' }), 'rec.m4a');
+      form.append('durationMs', '2400');
 
       const res = await transcribePost(
         new Request('http://localhost/api/transcribe', {
@@ -89,6 +97,140 @@ describe('API routes', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ text: '200 gram tavuk göğsü' });
       expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(capturedForm).not.toBeNull();
+      const groqForm = capturedForm as unknown as FormData;
+      expect(groqForm.get('model')).toBe('whisper-large-v3-turbo');
+      expect(groqForm.get('language')).toBe('tr');
+      expect(groqForm.get('temperature')).toBe('0');
+      expect(groqForm.get('response_format')).toBe('verbose_json');
+      const prompt = String(groqForm.get('prompt') ?? '');
+      expect(prompt).toContain('whey protein');
+      expect(prompt).toContain('kreatin');
+      expect(prompt).toContain('proteinocean');
+      expect(prompt).toContain('hardline');
+      const sentFile = groqForm.get('file') as File;
+      expect(sentFile.name).toBe('recording.m4a');
+      expect(sentFile.type).toBe('audio/mp4');
+    });
+
+    it('normalizes mislabeled MP4 bytes to audio/mp4 recording.mp4 and WebM EBML header to audio/webm recording.webm', async () => {
+      process.env.GROQ_API_KEY = 'test-groq-key';
+      const sentFiles: Array<{ name: string; type: string }> = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        const body = init?.body as FormData;
+        const file = body.get('file') as File;
+        sentFiles.push({ name: file.name, type: file.type });
+        return new Response(JSON.stringify({ text: '1 ölçek whey protein', duration: 1.8 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      // MP4 ftyp header (isom brand) mislabeled as audio/webm
+      const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+      const mp4Form = new FormData();
+      mp4Form.append('file', new Blob([mp4Bytes], { type: 'audio/webm' }), 'wrong.webm');
+
+      const res1 = await transcribePost(
+        new Request('http://localhost/api/transcribe', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '10.0.0.4' },
+          body: mp4Form,
+        })
+      );
+      expect(res1.status).toBe(200);
+
+      // WebM EBML header sent without MIME
+      const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+      const webmForm = new FormData();
+      webmForm.append('file', new Blob([webmBytes], { type: '' }), 'clip.bin');
+
+      const res2 = await transcribePost(
+        new Request('http://localhost/api/transcribe', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '10.0.0.5' },
+          body: webmForm,
+        })
+      );
+      expect(res2.status).toBe(200);
+
+      expect(sentFiles).toEqual([
+        { name: 'recording.mp4', type: 'audio/mp4' },
+        { name: 'recording.webm', type: 'audio/webm' },
+      ]);
+    });
+
+    it('rejects empty, prompt_echo, and no_speech_detected responses with 422 and safe debug info', async () => {
+      process.env.GROQ_API_KEY = 'test-groq-key';
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      const webmBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02]);
+      const cases = [
+        {
+          payload: { text: '   ', duration: 0.9 },
+          expectedReason: 'empty_transcript',
+        },
+        {
+          payload: {
+            text: 'whey protein, kreatin, creatine, pirinç unu',
+            duration: 1.1,
+          },
+          expectedReason: 'prompt_echo',
+        },
+        {
+          payload: {
+            text: 'Altyazı M.K.',
+            duration: 1.2,
+          },
+          expectedReason: 'silence_hallucination',
+        },
+        {
+          payload: {
+            text: 'merhaba',
+            duration: 1.5,
+            segments: [{ no_speech_prob: 0.92, avg_logprob: -1.4, compression_ratio: 1.1 }],
+          },
+          expectedReason: 'no_speech_detected',
+        },
+      ];
+
+      for (const [idx, testCase] of cases.entries()) {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+          new Response(JSON.stringify(testCase.payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+
+        const form = new FormData();
+        form.append('file', new Blob([webmBytes], { type: 'audio/webm' }), 'test.webm');
+        form.append('durationMs', '1500');
+
+        const res = await transcribePost(
+          new Request('http://localhost/api/transcribe', {
+            method: 'POST',
+            headers: { 'x-forwarded-for': `10.0.0.${20 + idx}` },
+            body: form,
+          })
+        );
+
+        expect(res.status).toBe(422);
+        const body = (await res.json()) as {
+          error: string;
+          debug: {
+            detectedFormat: string;
+            whisperDurationSec: number | null;
+            clientDurationMs: number | null;
+            reason: string;
+          };
+        };
+        expect(body.debug.detectedFormat).toBe('webm');
+        expect(body.debug.clientDurationMs).toBe(1500);
+        expect(body.debug.whisperDurationSec).toBe(testCase.payload.duration);
+        expect(body.debug.reason).toBe(testCase.expectedReason);
+      }
+
+      expect(warnSpy).toHaveBeenCalledTimes(cases.length);
     });
   });
 
