@@ -1,0 +1,420 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Plus, Star, Trash2, X } from 'lucide-react';
+import {
+  MEAL_CATEGORIES,
+  MEAL_CATEGORY_LABELS,
+  type FoodItem,
+  type MacroValues,
+  type MealCategory,
+  type ParseMealDraft,
+} from '@/types/nutrition';
+import {
+  calculateItemsTotal,
+  createId,
+  EMPTY_MACROS,
+  formatMacroNumber,
+} from '@/utils/macros';
+
+interface ConfirmationSheetProps {
+  open: boolean;
+  mode: 'create' | 'edit';
+  initialDraft: ParseMealDraft | null;
+  onClose: () => void;
+  onConfirm: (params: {
+    title: string;
+    category: MealCategory;
+    items: FoodItem[];
+    rawInput?: string;
+    alsoSaveFavorite: boolean;
+  }) => Promise<void>;
+}
+
+export function ConfirmationSheet({
+  open,
+  mode,
+  initialDraft,
+  onClose,
+  onConfirm,
+}: ConfirmationSheetProps) {
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState<MealCategory>('ogle');
+  const [items, setItems] = useState<FoodItem[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!open || !initialDraft) return;
+    setTitle(initialDraft.title);
+    setCategory(initialDraft.suggestedCategory);
+    setItems(
+      initialDraft.items.map((item) => ({
+        ...item,
+        macros: { ...item.macros },
+      }))
+    );
+    setError('');
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, initialDraft, onClose]);
+
+  const totalMacros = calculateItemsTotal(items);
+
+  const updateItemField = (id: string, patch: Partial<FoodItem>) => {
+    setItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+    );
+  };
+
+  const updateItemMacro = (id: string, key: keyof MacroValues, rawVal: string) => {
+    const parsed = Math.max(0, Number(rawVal) || 0);
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              macros: { ...item.macros, [key]: parsed },
+            }
+          : item
+      )
+    );
+  };
+
+  const addManualItem = () => {
+    setItems((prev) => [
+      ...prev,
+      {
+        id: createId('item'),
+        name: '',
+        amountText: '1 porsiyon',
+        quantity: 1,
+        macros: { ...EMPTY_MACROS },
+        isEstimated: false,
+      },
+    ]);
+  };
+
+  const removeItem = (id: string) => {
+    setItems((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const submit = async (alsoSaveFavorite: boolean) => {
+    const validItems = items
+      .map((item) => ({
+        ...item,
+        name: item.name.trim(),
+        amountText: item.amountText.trim() || '1 porsiyon',
+      }))
+      .filter((item) => item.name.length > 0);
+
+    if (validItems.length === 0) {
+      setError('Lütfen en az bir besin kalemi ve adı girin.');
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+    try {
+      await onConfirm({
+        title: title.trim() || validItems[0]?.name || MEAL_CATEGORY_LABELS[category],
+        category,
+        items: validItems,
+        rawInput: initialDraft?.rawInput,
+        alsoSaveFavorite,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Öğün kaydedilemedi.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && initialDraft ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label={mode === 'edit' ? 'Öğünü düzenle' : 'Öğün onayı ve düzenleme'}
+        >
+          <motion.button
+            type="button"
+            aria-label="Kapat"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ y: '100%' }}
+            animate={{ y: 0 }}
+            exit={{ y: '100%' }}
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-10 flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl border border-white/[0.1] bg-[#121216]"
+          >
+            <div className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-white/15" aria-hidden="true" />
+
+            {/* Header */}
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-4 py-3">
+              <div>
+                <h2 className="text-base font-semibold text-zinc-100">
+                  {mode === 'edit' ? 'Öğünü Düzenle' : 'Öğün Özeti & Onay'}
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Kalemleri kontrol edip düzenleyebilirsiniz.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Onay penceresini kapat"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4.5 w-4.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+              {/* Total live preview */}
+              <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5 tabular-nums">
+                <div>
+                  <span className="text-[11px] font-medium uppercase tracking-wide text-emerald-300">
+                    Toplam
+                  </span>
+                  <p className="text-lg font-bold leading-tight text-zinc-50">
+                    {formatMacroNumber(totalMacros.kcal, 0)} kcal
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-xs font-medium">
+                  <span className="text-sky-300">
+                    P {formatMacroNumber(totalMacros.protein, 1)}g
+                  </span>
+                  <span className="text-amber-300">
+                    K {formatMacroNumber(totalMacros.carb, 1)}g
+                  </span>
+                  <span className="text-rose-300">
+                    Y {formatMacroNumber(totalMacros.fat, 1)}g
+                  </span>
+                </div>
+              </div>
+
+              {/* Category selector */}
+              <div>
+                <p className="mb-2 text-xs font-medium text-zinc-400">Öğün Kategorisi</p>
+                <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+                  {MEAL_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategory(cat)}
+                      className={`h-9 shrink-0 rounded-full px-3.5 text-xs font-medium transition-colors ${
+                        category === cat
+                          ? 'bg-emerald-500 text-zinc-950'
+                          : 'border border-white/[0.08] bg-[#18181d] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {MEAL_CATEGORY_LABELS[cat]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Meal title */}
+              <div>
+                <label
+                  htmlFor="confirm-meal-title"
+                  className="mb-1.5 block text-xs font-medium text-zinc-400"
+                >
+                  Öğün Başlığı (opsiyonel)
+                </label>
+                <input
+                  id="confirm-meal-title"
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Örn: Tavuk & Basmati Pilav"
+                  className="h-10 w-full rounded-xl border border-white/[0.09] bg-[#18181d] px-3 text-sm text-zinc-100 placeholder:text-zinc-500"
+                />
+              </div>
+
+              {/* Items editor */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-medium text-zinc-400">
+                    Kalemler ({items.length})
+                  </p>
+                  <button
+                    type="button"
+                    onClick={addManualItem}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/[0.12]"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Manuel Kalem Ekle
+                  </button>
+                </div>
+
+                {items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="space-y-2.5 rounded-2xl border border-white/[0.08] bg-[#18181d] p-3"
+                  >
+                    <div className="flex items-start gap-2">
+                      <div className="grid flex-1 grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <label className="mb-1 block text-[11px] text-zinc-400">
+                            Besin / Ürün Adı
+                          </label>
+                          <input
+                            type="text"
+                            value={item.name}
+                            onChange={(e) =>
+                              updateItemField(item.id, { name: e.target.value })
+                            }
+                            placeholder="Örn: Tavuk göğsü"
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-zinc-400">
+                            Miktar
+                          </label>
+                          <input
+                            type="text"
+                            value={item.amountText}
+                            onChange={(e) =>
+                              updateItemField(item.id, { amountText: e.target.value })
+                            }
+                            placeholder="200g"
+                            className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2.5 text-sm text-zinc-100 placeholder:text-zinc-500"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        aria-label={`${item.name || 'Kalemi'} sil`}
+                        className="mt-5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-zinc-300">kcal</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={item.macros.kcal}
+                          onChange={(e) => updateItemMacro(item.id, 'kcal', e.target.value)}
+                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-sky-300">P (g)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={item.macros.protein}
+                          onChange={(e) =>
+                            updateItemMacro(item.id, 'protein', e.target.value)
+                          }
+                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-amber-300">K (g)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={item.macros.carb}
+                          onChange={(e) => updateItemMacro(item.id, 'carb', e.target.value)}
+                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-rose-300">Y (g)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={item.macros.fat}
+                          onChange={(e) => updateItemMacro(item.id, 'fat', e.target.value)}
+                          className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {item.notes || item.isEstimated ? (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                        {item.isEstimated ? (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-300">
+                            Tahmini
+                          </span>
+                        ) : null}
+                        {item.notes ? <span>{item.notes}</span> : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+
+              {error ? (
+                <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  {error}
+                </p>
+              ) : null}
+            </div>
+
+            {/* Sticky Footer */}
+            <div className="flex items-center gap-2 border-t border-white/[0.08] bg-[#121216] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submit(true)}
+                className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-amber-500/30 bg-amber-500/12 px-4 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-60"
+              >
+                <Star className="h-4 w-4" aria-hidden="true" />
+                Kaydet + Favori
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submit(false)}
+                className="h-12 flex-1 rounded-2xl bg-emerald-500 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-60"
+              >
+                {saving
+                  ? 'Kaydediliyor...'
+                  : mode === 'edit'
+                    ? 'Güncelle'
+                    : 'Kaydet'}
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      ) : null}
+    </AnimatePresence>
+  );
+}

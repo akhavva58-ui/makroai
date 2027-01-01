@@ -1,0 +1,561 @@
+import type {
+  BrandProduct,
+  DailyGoals,
+  FavoriteMeal,
+  ImportMode,
+  MealEntry,
+  NutritionBackupV1,
+  SupplementBrand,
+} from '@/types/nutrition';
+import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
+
+export const STORAGE_KEYS = {
+  entries: 'nutri_v1_entries',
+  favorites: 'nutri_v1_favorites',
+  brands: 'nutri_v1_brands',
+  goals: 'nutri_v1_goals',
+} as const;
+
+export const DEFAULT_GOALS: DailyGoals = {
+  kcal: 2400,
+  protein: 160,
+  carb: 260,
+  fat: 70,
+};
+
+export const SEED_BRANDS: SupplementBrand[] = [
+  {
+    id: 'brand_proteinocean',
+    name: 'Proteinocean',
+    shortTag: 'PO',
+    isPinned: true,
+    products: [
+      {
+        id: 'prod_po_whey',
+        brandId: 'brand_proteinocean',
+        name: 'Whey Protein',
+        servingLabel: '1 ölçek (25g)',
+        defaultAmount: 1,
+        macros: { kcal: 97, protein: 18.8, carb: 1.8, fat: 1.5 },
+        isFavorite: true,
+      },
+      {
+        id: 'prod_po_creatine',
+        brandId: 'brand_proteinocean',
+        name: 'Creatine Monohydrate',
+        servingLabel: '1 ölçek (5g)',
+        defaultAmount: 1,
+        macros: { kcal: 0, protein: 0, carb: 0, fat: 0 },
+        isFavorite: true,
+      },
+      {
+        id: 'prod_po_rice_flour',
+        brandId: 'brand_proteinocean',
+        name: 'Pirinç Unu',
+        servingLabel: '1 porsiyon (50g)',
+        defaultAmount: 1,
+        macros: { kcal: 183, protein: 3.5, carb: 40, fat: 0.7 },
+      },
+      {
+        id: 'prod_po_omega3',
+        brandId: 'brand_proteinocean',
+        name: 'Omega-3',
+        servingLabel: '1 kapsül',
+        defaultAmount: 1,
+        macros: { kcal: 10, protein: 0, carb: 0, fat: 1 },
+      },
+    ],
+  },
+];
+
+export class StorageQuotaError extends Error {
+  constructor(
+    message = 'Cihaz depolama alanı dolu. Ayarlar bölümünden JSON yedeği indirip eski kayıtları temizleyin.'
+  ) {
+    super(message);
+    this.name = 'StorageQuotaError';
+  }
+}
+
+export interface NutritionStorageAdapter {
+  getGoals(): Promise<DailyGoals>;
+  saveGoals(goals: DailyGoals): Promise<DailyGoals>;
+
+  getEntries(): Promise<MealEntry[]>;
+  getEntriesByDate(date: string): Promise<MealEntry[]>;
+  addEntry(entry: Omit<MealEntry, 'id' | 'totalMacros'> & { id?: string }): Promise<MealEntry>;
+  updateEntry(entry: MealEntry): Promise<MealEntry>;
+  deleteEntry(id: string): Promise<void>;
+
+  getFavorites(): Promise<FavoriteMeal[]>;
+  saveFavorite(
+    favorite: Omit<FavoriteMeal, 'id' | 'totalMacros' | 'usageCount'> & {
+      id?: string;
+      usageCount?: number;
+    }
+  ): Promise<FavoriteMeal>;
+  deleteFavorite(id: string): Promise<void>;
+  incrementFavoriteUsage(id: string): Promise<FavoriteMeal | null>;
+
+  getBrands(): Promise<SupplementBrand[]>;
+  saveBrands(brands: SupplementBrand[]): Promise<SupplementBrand[]>;
+  upsertBrand(brand: {
+    id?: string;
+    name: string;
+    shortTag?: string;
+    isPinned?: boolean;
+  }): Promise<SupplementBrand>;
+  deleteBrand(brandId: string): Promise<void>;
+  toggleBrandPinned(brandId: string, isPinned?: boolean): Promise<SupplementBrand | null>;
+  upsertProduct(
+    brandId: string,
+    product: Omit<BrandProduct, 'id' | 'brandId'> & { id?: string }
+  ): Promise<BrandProduct>;
+  deleteProduct(brandId: string, productId: string): Promise<void>;
+  resetSeedBrands(): Promise<SupplementBrand[]>;
+
+  exportAllData(): Promise<NutritionBackupV1>;
+  importAllData(backup: NutritionBackupV1, mode: ImportMode): Promise<void>;
+}
+
+function cloneSeedBrands(): SupplementBrand[] {
+  return SEED_BRANDS.map((brand) => ({
+    ...brand,
+    products: brand.products.map((product) => ({
+      ...product,
+      macros: { ...product.macros },
+    })),
+  }));
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    /quota/i.test(err.message)
+  );
+}
+
+function mergeById<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    map.set(item.id, item);
+  }
+  for (const item of incoming) {
+    map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Phase 1 localStorage-backed adapter. Every method returns a Promise so
+ * Supabase/Firebase or React Native storage can replace this class seamlessly.
+ */
+export class LocalStorageNutritionService implements NutritionStorageAdapter {
+  private getStorage(): Storage | null {
+    if (typeof window === 'undefined') return null;
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  private readJson<T>(key: string, fallback: T): T {
+    const storage = this.getStorage();
+    if (!storage) return fallback;
+    try {
+      const raw = storage.getItem(key);
+      if (raw === null) return fallback;
+      const parsed = JSON.parse(raw) as unknown;
+      return (parsed as T) ?? fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  private readArray<T>(key: string): T[] {
+    const value = this.readJson<unknown>(key, []);
+    return Array.isArray(value) ? (value as T[]) : [];
+  }
+
+  private writeJson<T>(key: string, value: T): void {
+    const storage = this.getStorage();
+    if (!storage) return;
+    try {
+      storage.setItem(key, JSON.stringify(value));
+    } catch (err) {
+      if (isQuotaError(err)) {
+        throw new StorageQuotaError();
+      }
+      throw new Error('Veriler kaydedilirken beklenmedik bir depolama hatası oluştu.');
+    }
+  }
+
+  async getGoals(): Promise<DailyGoals> {
+    const parsed = this.readJson<Partial<DailyGoals> | null>(STORAGE_KEYS.goals, null);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_GOALS };
+    }
+    const sanitized = sanitizeMacros(parsed);
+    return {
+      kcal: sanitized.kcal > 0 ? sanitized.kcal : DEFAULT_GOALS.kcal,
+      protein: sanitized.protein > 0 ? sanitized.protein : DEFAULT_GOALS.protein,
+      carb: sanitized.carb >= 0 ? sanitized.carb : DEFAULT_GOALS.carb,
+      fat: sanitized.fat >= 0 ? sanitized.fat : DEFAULT_GOALS.fat,
+    };
+  }
+
+  async saveGoals(goals: DailyGoals): Promise<DailyGoals> {
+    const normalized = sanitizeMacros(goals);
+    const finalGoals: DailyGoals = {
+      kcal: normalized.kcal > 0 ? normalized.kcal : DEFAULT_GOALS.kcal,
+      protein: normalized.protein,
+      carb: normalized.carb,
+      fat: normalized.fat,
+    };
+    this.writeJson(STORAGE_KEYS.goals, finalGoals);
+    return finalGoals;
+  }
+
+  async getEntries(): Promise<MealEntry[]> {
+    const items = this.readArray<MealEntry>(STORAGE_KEYS.entries);
+    return items
+      .filter((entry) => entry && typeof entry.id === 'string' && Array.isArray(entry.items))
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }
+
+  async getEntriesByDate(date: string): Promise<MealEntry[]> {
+    const all = await this.getEntries();
+    return all
+      .filter((entry) => entry.date === date)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  }
+
+  async addEntry(
+    entry: Omit<MealEntry, 'id' | 'totalMacros'> & { id?: string }
+  ): Promise<MealEntry> {
+    const all = await this.getEntries();
+    const sanitizedItems = entry.items.map((item) => ({
+      ...item,
+      id: item.id || createId('item'),
+      quantity: Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1,
+      macros: sanitizeMacros(item.macros),
+    }));
+    const saved: MealEntry = {
+      ...entry,
+      id: entry.id || createId('meal'),
+      items: sanitizedItems,
+      totalMacros: calculateItemsTotal(sanitizedItems),
+    };
+    this.writeJson(STORAGE_KEYS.entries, [saved, ...all]);
+    return saved;
+  }
+
+  async updateEntry(entry: MealEntry): Promise<MealEntry> {
+    const all = await this.getEntries();
+    const sanitizedItems = entry.items.map((item) => ({
+      ...item,
+      id: item.id || createId('item'),
+      quantity: Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1,
+      macros: sanitizeMacros(item.macros),
+    }));
+    const updated: MealEntry = {
+      ...entry,
+      items: sanitizedItems,
+      totalMacros: calculateItemsTotal(sanitizedItems),
+    };
+    const exists = all.some((item) => item.id === entry.id);
+    const next = exists
+      ? all.map((item) => (item.id === entry.id ? updated : item))
+      : [updated, ...all];
+    this.writeJson(STORAGE_KEYS.entries, next);
+    return updated;
+  }
+
+  async deleteEntry(id: string): Promise<void> {
+    const all = await this.getEntries();
+    this.writeJson(
+      STORAGE_KEYS.entries,
+      all.filter((entry) => entry.id !== id)
+    );
+  }
+
+  async getFavorites(): Promise<FavoriteMeal[]> {
+    const items = this.readArray<FavoriteMeal>(STORAGE_KEYS.favorites);
+    return items
+      .filter((fav) => fav && typeof fav.id === 'string' && Array.isArray(fav.items))
+      .sort((a, b) => {
+        if (b.usageCount !== a.usageCount) return b.usageCount - a.usageCount;
+        return (b.lastUsedAt ?? '').localeCompare(a.lastUsedAt ?? '');
+      });
+  }
+
+  async saveFavorite(
+    favorite: Omit<FavoriteMeal, 'id' | 'totalMacros' | 'usageCount'> & {
+      id?: string;
+      usageCount?: number;
+    }
+  ): Promise<FavoriteMeal> {
+    const all = await this.getFavorites();
+    const sanitizedItems = favorite.items.map((item) => ({
+      ...item,
+      id: item.id || createId('item'),
+      quantity: Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1,
+      macros: sanitizeMacros(item.macros),
+    }));
+    const id = favorite.id || createId('fav');
+    const existing = all.find((item) => item.id === id);
+    const saved: FavoriteMeal = {
+      ...favorite,
+      id,
+      items: sanitizedItems,
+      totalMacros: calculateItemsTotal(sanitizedItems),
+      usageCount: favorite.usageCount ?? existing?.usageCount ?? 0,
+      lastUsedAt: favorite.lastUsedAt ?? existing?.lastUsedAt,
+    };
+    const next = existing
+      ? all.map((item) => (item.id === id ? saved : item))
+      : [saved, ...all];
+    this.writeJson(STORAGE_KEYS.favorites, next);
+    return saved;
+  }
+
+  async deleteFavorite(id: string): Promise<void> {
+    const all = await this.getFavorites();
+    this.writeJson(
+      STORAGE_KEYS.favorites,
+      all.filter((fav) => fav.id !== id)
+    );
+  }
+
+  async incrementFavoriteUsage(id: string): Promise<FavoriteMeal | null> {
+    const all = await this.getFavorites();
+    let updated: FavoriteMeal | null = null;
+    const next = all.map((fav) => {
+      if (fav.id !== id) return fav;
+      updated = {
+        ...fav,
+        usageCount: fav.usageCount + 1,
+        lastUsedAt: new Date().toISOString(),
+      };
+      return updated;
+    });
+    if (updated) {
+      this.writeJson(STORAGE_KEYS.favorites, next);
+    }
+    return updated;
+  }
+
+  async getBrands(): Promise<SupplementBrand[]> {
+    const storage = this.getStorage();
+    if (!storage) {
+      return cloneSeedBrands();
+    }
+    let raw: string | null = null;
+    try {
+      raw = storage.getItem(STORAGE_KEYS.brands);
+    } catch {
+      return cloneSeedBrands();
+    }
+
+    // Seed Proteinocean ONLY when key does not exist yet
+    if (raw === null) {
+      const seeded = cloneSeedBrands();
+      try {
+        this.writeJson(STORAGE_KEYS.brands, seeded);
+      } catch {
+        // Return seeded in-memory copy if write fails on read
+      }
+      return seeded;
+    }
+
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (b): b is SupplementBrand =>
+          Boolean(b) &&
+          typeof b === 'object' &&
+          typeof (b as SupplementBrand).id === 'string' &&
+          typeof (b as SupplementBrand).name === 'string' &&
+          Array.isArray((b as SupplementBrand).products)
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  async saveBrands(brands: SupplementBrand[]): Promise<SupplementBrand[]> {
+    this.writeJson(STORAGE_KEYS.brands, brands);
+    return brands;
+  }
+
+  async upsertBrand(brand: {
+    id?: string;
+    name: string;
+    shortTag?: string;
+    isPinned?: boolean;
+  }): Promise<SupplementBrand> {
+    const all = await this.getBrands();
+    const trimmedName = brand.name.trim();
+    const computedTag =
+      brand.shortTag?.trim() ||
+      trimmedName
+        .split(/\s+/)
+        .map((w) => w[0] ?? '')
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
+
+    if (brand.id) {
+      const existing = all.find((item) => item.id === brand.id);
+      if (existing) {
+        const updated: SupplementBrand = {
+          ...existing,
+          name: trimmedName,
+          shortTag: computedTag || undefined,
+          isPinned: brand.isPinned ?? existing.isPinned,
+        };
+        this.writeJson(
+          STORAGE_KEYS.brands,
+          all.map((item) => (item.id === brand.id ? updated : item))
+        );
+        return updated;
+      }
+    }
+
+    const created: SupplementBrand = {
+      id: brand.id || createId('brand'),
+      name: trimmedName,
+      shortTag: computedTag || undefined,
+      isPinned: brand.isPinned ?? true,
+      products: [],
+    };
+    this.writeJson(STORAGE_KEYS.brands, [...all, created]);
+    return created;
+  }
+
+  async deleteBrand(brandId: string): Promise<void> {
+    const all = await this.getBrands();
+    this.writeJson(
+      STORAGE_KEYS.brands,
+      all.filter((brand) => brand.id !== brandId)
+    );
+  }
+
+  async toggleBrandPinned(
+    brandId: string,
+    isPinned?: boolean
+  ): Promise<SupplementBrand | null> {
+    const all = await this.getBrands();
+    let updated: SupplementBrand | null = null;
+    const next = all.map((brand) => {
+      if (brand.id !== brandId) return brand;
+      updated = {
+        ...brand,
+        isPinned: isPinned ?? !brand.isPinned,
+      };
+      return updated;
+    });
+    if (updated) {
+      this.writeJson(STORAGE_KEYS.brands, next);
+    }
+    return updated;
+  }
+
+  async upsertProduct(
+    brandId: string,
+    product: Omit<BrandProduct, 'id' | 'brandId'> & { id?: string }
+  ): Promise<BrandProduct> {
+    const all = await this.getBrands();
+    const saved: BrandProduct = {
+      id: product.id || createId('prod'),
+      brandId,
+      name: product.name.trim(),
+      servingLabel: product.servingLabel.trim() || '1 servis',
+      defaultAmount:
+        Number.isFinite(product.defaultAmount) && product.defaultAmount > 0
+          ? product.defaultAmount
+          : 1,
+      macros: sanitizeMacros(product.macros),
+      isFavorite: product.isFavorite,
+    };
+
+    const next = all.map((brand) => {
+      if (brand.id !== brandId) return brand;
+      const exists = brand.products.some((p) => p.id === saved.id);
+      return {
+        ...brand,
+        products: exists
+          ? brand.products.map((p) => (p.id === saved.id ? saved : p))
+          : [...brand.products, saved],
+      };
+    });
+
+    this.writeJson(STORAGE_KEYS.brands, next);
+    return saved;
+  }
+
+  async deleteProduct(brandId: string, productId: string): Promise<void> {
+    const all = await this.getBrands();
+    const next = all.map((brand) => {
+      if (brand.id !== brandId) return brand;
+      return {
+        ...brand,
+        products: brand.products.filter((p) => p.id !== productId),
+      };
+    });
+    this.writeJson(STORAGE_KEYS.brands, next);
+  }
+
+  async resetSeedBrands(): Promise<SupplementBrand[]> {
+    const all = await this.getBrands();
+    const seeded = cloneSeedBrands();
+    const next = mergeById(all, seeded);
+    this.writeJson(STORAGE_KEYS.brands, next);
+    return next;
+  }
+
+  async exportAllData(): Promise<NutritionBackupV1> {
+    const [goals, entries, favorites, brands] = await Promise.all([
+      this.getGoals(),
+      this.getEntries(),
+      this.getFavorites(),
+      this.getBrands(),
+    ]);
+
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      goals,
+      entries,
+      favorites,
+      brands,
+    };
+  }
+
+  async importAllData(backup: NutritionBackupV1, mode: ImportMode): Promise<void> {
+    if (mode === 'replace') {
+      this.writeJson(STORAGE_KEYS.goals, sanitizeMacros(backup.goals));
+      this.writeJson(STORAGE_KEYS.entries, backup.entries);
+      this.writeJson(STORAGE_KEYS.favorites, backup.favorites);
+      this.writeJson(STORAGE_KEYS.brands, backup.brands);
+      return;
+    }
+
+    const [currentEntries, currentFavorites, currentBrands] = await Promise.all([
+      this.getEntries(),
+      this.getFavorites(),
+      this.getBrands(),
+    ]);
+
+    this.writeJson(STORAGE_KEYS.goals, sanitizeMacros(backup.goals));
+    this.writeJson(STORAGE_KEYS.entries, mergeById(currentEntries, backup.entries));
+    this.writeJson(STORAGE_KEYS.favorites, mergeById(currentFavorites, backup.favorites));
+    this.writeJson(STORAGE_KEYS.brands, mergeById(currentBrands, backup.brands));
+  }
+}
+
+export const storageService: NutritionStorageAdapter = new LocalStorageNutritionService();

@@ -1,0 +1,33 @@
+# Dependencies & Build Output
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+bun.lock
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+.env*
+!.env.example
+
+# Deployment & Local Tooling
+.vercel/
+.firebaserc
+.gcloudignore
+
+# Host Home Dotfiles
+.android/
+.bash_logout
+.bashrc
+.cache/
+.config/
+.gemini/
+.gitconfig
+.gradle/
+.local/
+.npm/
+.profile

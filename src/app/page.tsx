@@ -1,0 +1,619 @@
+'use client';
+
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Mic, Pill, Sparkles, UtensilsCrossed } from 'lucide-react';
+import { ConfirmationSheet } from '@/components/ConfirmationSheet';
+import { DailySummary } from '@/components/DailySummary';
+import { DateHeader } from '@/components/DateHeader';
+import { InputBar } from '@/components/InputBar';
+import { MealCard } from '@/components/MealCard';
+import { QuickFavorites } from '@/components/QuickFavorites';
+import { SupplementPickerSheet } from '@/components/SupplementPickerSheet';
+import { ToastViewport, type ToastMessage } from '@/components/ToastViewport';
+import { DEFAULT_GOALS, storageService } from '@/services/storageService';
+import {
+  MEAL_CATEGORY_LABELS,
+  type BrandProduct,
+  type DailyGoals,
+  type FavoriteMeal,
+  type FoodItem,
+  type MealCategory,
+  type MealEntry,
+  type ParseMealDraft,
+  type SupplementBrand,
+} from '@/types/nutrition';
+import {
+  getDefaultMealCategoryForHour,
+  getLocalDateString,
+  shiftLocalDate,
+} from '@/utils/date';
+import {
+  calculateItemsTotal,
+  createId,
+  EMPTY_MACROS,
+  formatServingAmount,
+  scaleMacros,
+  sumMacros,
+} from '@/utils/macros';
+
+function triggerHaptic() {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    navigator.vibrate(15);
+  }
+}
+
+function HomePageContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+
+  const todayDate = useMemo(() => getLocalDateString(), []);
+  const [selectedDate, setSelectedDate] = useState<string>(todayDate);
+  const [goals, setGoals] = useState<DailyGoals>(DEFAULT_GOALS);
+  const [entries, setEntries] = useState<MealEntry[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteMeal[]>([]);
+  const [brands, setBrands] = useState<SupplementBrand[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [inputText, setInputText] = useState('');
+  const [isParsing, setIsParsing] = useState(false);
+
+  const [supplementSheetOpen, setSupplementSheetOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmMode, setConfirmMode] = useState<'create' | 'edit'>('create');
+  const [editingEntry, setEditingEntry] = useState<MealEntry | null>(null);
+  const [activeDraft, setActiveDraft] = useState<ParseMealDraft | null>(null);
+
+  const [autoRecordSignal, setAutoRecordSignal] = useState(0);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const handledModeParamRef = useRef(false);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback(
+    (
+      text: string,
+      options?: {
+        variant?: 'success' | 'error' | 'info';
+        actionLabel?: string;
+        onAction?: () => void;
+        durationMs?: number;
+      }
+    ) => {
+      const id = createId('toast');
+      const toast: ToastMessage = {
+        id,
+        text,
+        variant: options?.variant ?? 'success',
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      };
+      setToasts((prev) => [...prev.slice(-2), toast]);
+      const timer = window.setTimeout(() => {
+        dismissToast(id);
+      }, options?.durationMs ?? (options?.actionLabel ? 4500 : 2800));
+      toastTimersRef.current.set(id, timer);
+    },
+    [dismissToast]
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  const loadDayData = useCallback(
+    async (dateStr: string) => {
+      try {
+        const [loadedGoals, loadedEntries, loadedFavorites, loadedBrands] =
+          await Promise.all([
+            storageService.getGoals(),
+            storageService.getEntriesByDate(dateStr),
+            storageService.getFavorites(),
+            storageService.getBrands(),
+          ]);
+        setGoals(loadedGoals);
+        setEntries(loadedEntries);
+        setFavorites(loadedFavorites);
+        setBrands(loadedBrands);
+      } catch {
+        showToast('Veriler yüklenirken bir sorun oluştu.', { variant: 'error' });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    void loadDayData(selectedDate);
+  }, [selectedDate, loadDayData]);
+
+  // Handle /?mode=record PWA shortcut once
+  useEffect(() => {
+    const mode = searchParams.get('mode');
+    if (mode === 'record' && !handledModeParamRef.current) {
+      handledModeParamRef.current = true;
+      setAutoRecordSignal((prev) => prev + 1);
+      router.replace('/', { scroll: false });
+    }
+  }, [searchParams, router]);
+
+  const dayTotals = useMemo(
+    () => sumMacros(entries.map((entry) => entry.totalMacros)),
+    [entries]
+  );
+
+  const handleParseMeal = async () => {
+    const trimmed = inputText.trim();
+    if (!trimmed) return;
+
+    setIsParsing(true);
+    try {
+      const response = await fetch('/api/parse-meal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: trimmed,
+          brands: brands.map((b) => ({
+            id: b.id,
+            name: b.name,
+            products: b.products.map((p) => ({
+              id: p.id,
+              name: p.name,
+              servingLabel: p.servingLabel,
+              macros: p.macros,
+            })),
+          })),
+          currentHour: new Date().getHours(),
+        }),
+      });
+
+      let payload: {
+        title?: string;
+        suggestedCategory?: MealCategory;
+        items?: FoodItem[];
+        total?: typeof EMPTY_MACROS;
+        error?: string;
+      } = {};
+      try {
+        payload = (await response.json()) as typeof payload;
+      } catch {
+        payload = {};
+      }
+
+      if (!response.ok) {
+        showToast(
+          payload.error || 'Öğün analiz edilemedi. Lütfen tekrar deneyin.',
+          { variant: 'error', durationMs: 4200 }
+        );
+        return;
+      }
+
+      if (!payload.items || payload.items.length === 0) {
+        showToast('Metinde tanımlanabilir bir besin bulunamadı.', { variant: 'error' });
+        return;
+      }
+
+      setEditingEntry(null);
+      setConfirmMode('create');
+      setActiveDraft({
+        title: payload.title || payload.items[0]?.name || 'Öğün',
+        suggestedCategory: payload.suggestedCategory || getDefaultMealCategoryForHour(),
+        items: payload.items,
+        total: payload.total || calculateItemsTotal(payload.items),
+        rawInput: trimmed,
+        source: 'text',
+      });
+      setConfirmOpen(true);
+    } catch {
+      showToast('Bağlantı hatası. İnternetinizi kontrol edip tekrar deneyin.', {
+        variant: 'error',
+      });
+    } finally {
+      setIsParsing(false);
+    }
+  };
+
+  const handleOpenManual = () => {
+    const category = getDefaultMealCategoryForHour();
+    setEditingEntry(null);
+    setConfirmMode('create');
+    setActiveDraft({
+      title: '',
+      suggestedCategory: category,
+      items: [
+        {
+          id: createId('item'),
+          name: '',
+          amountText: '1 porsiyon',
+          quantity: 1,
+          macros: { ...EMPTY_MACROS },
+          isEstimated: false,
+        },
+      ],
+      total: { ...EMPTY_MACROS },
+      source: 'manual',
+    });
+    setConfirmOpen(true);
+  };
+
+  const handleEditEntry = (entry: MealEntry) => {
+    setEditingEntry(entry);
+    setConfirmMode('edit');
+    setActiveDraft({
+      title: entry.title || MEAL_CATEGORY_LABELS[entry.category],
+      suggestedCategory: entry.category,
+      items: entry.items,
+      total: entry.totalMacros,
+      rawInput: entry.rawInput,
+      source: entry.source,
+    });
+    setConfirmOpen(true);
+  };
+
+  const handleConfirmMeal = async ({
+    title,
+    category,
+    items,
+    rawInput,
+    alsoSaveFavorite,
+  }: {
+    title: string;
+    category: MealCategory;
+    items: FoodItem[];
+    rawInput?: string;
+    alsoSaveFavorite: boolean;
+  }) => {
+    try {
+      if (confirmMode === 'edit' && editingEntry) {
+        await storageService.updateEntry({
+          ...editingEntry,
+          title,
+          category,
+          items,
+          rawInput,
+          totalMacros: calculateItemsTotal(items),
+        });
+      } else {
+        await storageService.addEntry({
+          date: selectedDate,
+          timestamp: new Date().toISOString(),
+          category,
+          title,
+          rawInput,
+          items,
+          source: activeDraft?.source ?? 'manual',
+        });
+        setInputText('');
+      }
+
+      if (alsoSaveFavorite) {
+        await storageService.saveFavorite({
+          name: title,
+          defaultCategory: category,
+          items: items.map((item) => ({ ...item, id: createId('item') })),
+        });
+      }
+
+      triggerHaptic();
+      setConfirmOpen(false);
+      setEditingEntry(null);
+      setActiveDraft(null);
+      await loadDayData(selectedDate);
+      showToast(
+        confirmMode === 'edit'
+          ? alsoSaveFavorite
+            ? 'Güncellendi ve favorilere eklendi ✓'
+            : 'Öğün güncellendi ✓'
+          : alsoSaveFavorite
+            ? 'Eklendi ve favori yapıldı ✓'
+            : 'Eklendi ✓'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Öğün kaydedilemedi.', {
+        variant: 'error',
+      });
+      throw err;
+    }
+  };
+
+  const handleQuickAddFavorite = async (fav: FavoriteMeal) => {
+    try {
+      await storageService.addEntry({
+        date: selectedDate,
+        timestamp: new Date().toISOString(),
+        category: fav.defaultCategory,
+        title: fav.name,
+        items: fav.items.map((item) => ({
+          ...item,
+          id: createId('item'),
+          macros: { ...item.macros },
+        })),
+        source: 'favorite',
+      });
+      await storageService.incrementFavoriteUsage(fav.id);
+      triggerHaptic();
+      await loadDayData(selectedDate);
+      showToast('Eklendi ✓');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Favori eklenemedi.', {
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleAddSupplement = async ({
+    brand,
+    product,
+    servings,
+    category,
+  }: {
+    brand: SupplementBrand;
+    product: BrandProduct;
+    servings: number;
+    category: MealCategory;
+  }) => {
+    try {
+      const scaled = scaleMacros(product.macros, servings);
+      const amountText = formatServingAmount(product.servingLabel, servings);
+      await storageService.addEntry({
+        date: selectedDate,
+        timestamp: new Date().toISOString(),
+        category,
+        title: `${brand.name} ${product.name}`,
+        items: [
+          {
+            id: createId('item'),
+            name: `${brand.name} ${product.name}`,
+            amountText,
+            quantity: servings,
+            macros: scaled,
+            isEstimated: false,
+            confidence: 'high',
+            notes: 'Kayıtlı supplement makroları kullanıldı',
+          },
+        ],
+        source: 'supplement',
+      });
+      triggerHaptic();
+      setSupplementSheetOpen(false);
+      await loadDayData(selectedDate);
+      showToast('Eklendi ✓');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Supplement eklenemedi.', {
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleCreateBrand = async (
+    name: string,
+    shortTag?: string
+  ): Promise<SupplementBrand> => {
+    const created = await storageService.upsertBrand({
+      name,
+      shortTag,
+      isPinned: true,
+    });
+    const updatedBrands = await storageService.getBrands();
+    setBrands(updatedBrands);
+    showToast(`${created.name} eklendi ✓`);
+    return created;
+  };
+
+  const handleCreateProduct = async (
+    brandId: string,
+    product: Omit<BrandProduct, 'id' | 'brandId'>
+  ): Promise<BrandProduct> => {
+    const created = await storageService.upsertProduct(brandId, product);
+    const updatedBrands = await storageService.getBrands();
+    setBrands(updatedBrands);
+    showToast(`${created.name} eklendi ✓`);
+    return created;
+  };
+
+  const handleSaveEntryAsFavorite = async (entry: MealEntry) => {
+    try {
+      const name =
+        entry.title?.trim() ||
+        entry.items[0]?.name ||
+        MEAL_CATEGORY_LABELS[entry.category];
+      await storageService.saveFavorite({
+        name,
+        defaultCategory: entry.category,
+        items: entry.items.map((item) => ({
+          ...item,
+          id: createId('item'),
+          macros: { ...item.macros },
+        })),
+      });
+      triggerHaptic();
+      await loadDayData(selectedDate);
+      showToast('Favorilere eklendi ✓');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Favori kaydedilemedi.', {
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleDeleteEntry = async (entry: MealEntry) => {
+    try {
+      await storageService.deleteEntry(entry.id);
+      await loadDayData(selectedDate);
+      showToast('Öğün silindi', {
+        variant: 'info',
+        actionLabel: 'Geri Al',
+        onAction: () => {
+          void (async () => {
+            try {
+              await storageService.addEntry({
+                id: entry.id,
+                date: entry.date,
+                timestamp: entry.timestamp,
+                category: entry.category,
+                title: entry.title,
+                rawInput: entry.rawInput,
+                items: entry.items,
+                source: entry.source,
+              });
+              await loadDayData(selectedDate);
+              showToast('Öğün geri yüklendi ✓');
+            } catch {
+              showToast('Öğün geri yüklenemedi.', { variant: 'error' });
+            }
+          })();
+        },
+      });
+    } catch {
+      showToast('Öğün silinemedi.', { variant: 'error' });
+    }
+  };
+
+  return (
+    <div className="min-h-dvh bg-[#09090b] text-zinc-100">
+      <ToastViewport toasts={toasts} onDismiss={dismissToast} />
+
+      <div className="mx-auto flex min-h-dvh w-full max-w-lg flex-col pb-40">
+        <DateHeader
+          selectedDate={selectedDate}
+          todayDate={todayDate}
+          onSelectDate={setSelectedDate}
+          onPrevDay={() => setSelectedDate((prev) => shiftLocalDate(prev, -1))}
+          onNextDay={() => setSelectedDate((prev) => shiftLocalDate(prev, 1))}
+        />
+
+        <DailySummary totals={dayTotals} goals={goals} />
+
+        <QuickFavorites
+          favorites={favorites}
+          onQuickAddFavorite={(fav) => void handleQuickAddFavorite(fav)}
+          onOpenSupplements={() => setSupplementSheetOpen(true)}
+        />
+
+        <main className="flex-1 px-4 pt-3">
+          <div className="mb-2.5 flex items-center justify-between">
+            <h1 className="text-sm font-semibold tracking-tight text-zinc-200">
+              Günün Öğünleri
+            </h1>
+            <span className="text-xs text-zinc-400 tabular-nums">
+              {entries.length} kayıt
+            </span>
+          </div>
+
+          {loading ? (
+            <div className="space-y-2.5" aria-busy="true" aria-label="Öğünler yükleniyor">
+              {[0, 1].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-24 animate-pulse rounded-2xl border border-white/[0.06] bg-[#121216]"
+                />
+              ))}
+            </div>
+          ) : entries.length === 0 ? (
+            <div className="mt-2 rounded-3xl border border-dashed border-white/[0.1] bg-[#101014] px-5 py-8 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/12 text-emerald-400">
+                <UtensilsCrossed className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="mt-3 text-base font-semibold text-zinc-100">
+                Bu gün için henüz kayıt yok
+              </h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                Aşağıdaki mikrofonla öğününü anlat, metin yazıp hesapla ya da yukarıdan
+                supplement ve favori ekle.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs text-zinc-400">
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] px-2.5 py-1">
+                  <Mic className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  İki adımlı ses
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] px-2.5 py-1">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                  Akıllı makro
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.05] px-2.5 py-1">
+                  <Pill className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                  Tek tık supplement
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {entries.map((entry) => (
+                <MealCard
+                  key={entry.id}
+                  entry={entry}
+                  onEdit={handleEditEntry}
+                  onSaveAsFavorite={(item) => void handleSaveEntryAsFavorite(item)}
+                  onDelete={(item) => void handleDeleteEntry(item)}
+                />
+              ))}
+            </div>
+          )}
+        </main>
+      </div>
+
+      <InputBar
+        text={inputText}
+        onTextChange={setInputText}
+        onParse={handleParseMeal}
+        onOpenManual={handleOpenManual}
+        onNotifyError={(msg) => showToast(msg, { variant: 'error', durationMs: 4200 })}
+        onNotifyInfo={(msg) => showToast(msg, { variant: 'info' })}
+        isParsing={isParsing}
+        autoRecordSignal={autoRecordSignal}
+      />
+
+      <SupplementPickerSheet
+        open={supplementSheetOpen}
+        brands={brands}
+        onClose={() => setSupplementSheetOpen(false)}
+        onAddProduct={handleAddSupplement}
+        onCreateBrand={handleCreateBrand}
+        onCreateProduct={handleCreateProduct}
+      />
+
+      <ConfirmationSheet
+        open={confirmOpen}
+        mode={confirmMode}
+        initialDraft={activeDraft}
+        onClose={() => {
+          setConfirmOpen(false);
+          setEditingEntry(null);
+          setActiveDraft(null);
+        }}
+        onConfirm={handleConfirmMeal}
+      />
+    </div>
+  );
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-dvh bg-[#09090b] px-4 pt-6">
+          <div className="mx-auto max-w-lg space-y-3">
+            <div className="h-11 rounded-2xl bg-[#121216]" />
+            <div className="h-36 rounded-3xl bg-[#121216]" />
+            <div className="h-24 rounded-2xl bg-[#121216]" />
+          </div>
+        </div>
+      }
+    >
+      <HomePageContent />
+    </Suspense>
+  );
+}
