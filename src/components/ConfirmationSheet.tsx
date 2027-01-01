@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Pill, Plus, Star, Trash2, X } from 'lucide-react';
 import {
@@ -9,8 +9,8 @@ import {
   type FoodItem,
   type MacroValues,
   type MealCategory,
+  type MealRecord,
   type ParseMealDraft,
-  type SupplementCatalogCandidate,
 } from '@/types/nutrition';
 import {
   calculateItemsTotal,
@@ -19,72 +19,84 @@ import {
   formatMacroNumber,
   scaleMacros,
 } from '@/utils/macros';
+import {
+  buildCreateStateFromDraft,
+  buildRevisionStateFromMeal,
+  parseMacroInput,
+  prepareConfirmationPayload,
+  type ConfirmedMealPayload,
+} from '@/utils/mealEditor';
 
 interface ConfirmationSheetProps {
   open: boolean;
-  mode: 'create' | 'edit';
-  initialDraft: ParseMealDraft | null;
+  mode?: 'create' | 'edit';
+  editingMeal?: MealRecord | null;
+  initialDraft?: ParseMealDraft | null;
   onClose: () => void;
-  onConfirm: (params: {
-    title: string;
-    category: MealCategory;
-    items: FoodItem[];
-    rawInput?: string;
-    alsoSaveFavorite: boolean;
-    catalogCandidatesToSave?: SupplementCatalogCandidate[];
-  }) => Promise<void>;
+  onConfirm: (params: ConfirmedMealPayload) => Promise<void>;
 }
 
 export function ConfirmationSheet({
   open,
   mode,
-  initialDraft,
+  editingMeal = null,
+  initialDraft = null,
   onClose,
   onConfirm,
 }: ConfirmationSheetProps) {
+  const effectiveMode: 'create' | 'edit' = editingMeal ? 'edit' : (mode ?? 'create');
+  const hasSource = Boolean(editingMeal || initialDraft);
+
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<MealCategory>('ogle');
   const [items, setItems] = useState<FoodItem[]>([]);
   const [catalogEnabledByItemId, setCatalogEnabledByItemId] = useState<
     Record<string, boolean>
   >({});
+  const [macroDrafts, setMacroDrafts] = useState<
+    Record<string, Partial<Record<keyof MacroValues, string>>>
+  >({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  const onCloseRef = useRef(onClose);
   useEffect(() => {
-    if (!open || !initialDraft) return;
-    setTitle(initialDraft.title);
-    setCategory(initialDraft.suggestedCategory);
-    const clonedItems = initialDraft.items.map((item) => ({
-      ...item,
-      macros: { ...item.macros },
-      ...(item.autoCatalogCandidate
-        ? {
-            autoCatalogCandidate: {
-              ...item.autoCatalogCandidate,
-              macros: { ...item.autoCatalogCandidate.macros },
-            },
-          }
-        : {}),
-    }));
-    setItems(clonedItems);
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
-    const initialCatalogFlags: Record<string, boolean> = {};
-    if (mode === 'create') {
-      for (const item of clonedItems) {
-        if (item.autoCatalogCandidate) {
-          initialCatalogFlags[item.id] = true;
-        }
-      }
+  useEffect(() => {
+    if (!open) return;
+
+    if (editingMeal) {
+      const state = buildRevisionStateFromMeal(editingMeal);
+      setTitle(state.title);
+      setCategory(state.category);
+      setItems(state.items);
+      setCatalogEnabledByItemId(state.catalogEnabledByItemId);
+      setMacroDrafts({});
+      setError('');
+      return;
     }
-    setCatalogEnabledByItemId(initialCatalogFlags);
-    setError('');
+
+    if (initialDraft) {
+      const state = buildCreateStateFromDraft(initialDraft);
+      setTitle(state.title);
+      setCategory(state.category);
+      setItems(state.items);
+      setCatalogEnabledByItemId(state.catalogEnabledByItemId);
+      setMacroDrafts({});
+      setError('');
+    }
+  }, [open, editingMeal, initialDraft]);
+
+  useEffect(() => {
+    if (!open || !hasSource) return;
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
 
@@ -92,7 +104,7 @@ export function ConfirmationSheet({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, mode, initialDraft, onClose]);
+  }, [open, hasSource]);
 
   const totalMacros = calculateItemsTotal(items);
 
@@ -102,8 +114,21 @@ export function ConfirmationSheet({
     );
   };
 
+  const getMacroInputValue = (item: FoodItem, key: keyof MacroValues): string => {
+    const draft = macroDrafts[item.id]?.[key];
+    return draft !== undefined ? draft : String(item.macros[key]);
+  };
+
   const updateItemMacro = (id: string, key: keyof MacroValues, rawVal: string) => {
-    const parsed = Math.max(0, Number(rawVal) || 0);
+    setMacroDrafts((prev) => ({
+      ...prev,
+      [id]: {
+        ...prev[id],
+        [key]: rawVal,
+      },
+    }));
+
+    const parsed = parseMacroInput(rawVal);
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
@@ -123,6 +148,22 @@ export function ConfirmationSheet({
         };
       })
     );
+  };
+
+  const clearMacroDraft = (id: string, key: keyof MacroValues) => {
+    setMacroDrafts((prev) => {
+      const itemDraft = prev[id];
+      if (!itemDraft || !(key in itemDraft)) return prev;
+      const nextItemDraft = { ...itemDraft };
+      delete nextItemDraft[key];
+      const next = { ...prev };
+      if (Object.keys(nextItemDraft).length === 0) {
+        delete next[id];
+      } else {
+        next[id] = nextItemDraft;
+      }
+      return next;
+    });
   };
 
   const addManualItem = () => {
@@ -147,6 +188,12 @@ export function ConfirmationSheet({
       delete next[id];
       return next;
     });
+    setMacroDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   const toggleCatalogSave = (id: string) => {
@@ -157,51 +204,26 @@ export function ConfirmationSheet({
   };
 
   const submit = async (alsoSaveFavorite: boolean) => {
-    const validRawItems = items
-      .map((item) => ({
-        ...item,
-        name: item.name.trim(),
-        amountText: item.amountText.trim() || '1 porsiyon',
-      }))
-      .filter((item) => item.name.length > 0);
+    const prepared = prepareConfirmationPayload({
+      mode: effectiveMode,
+      editingMealId: editingMeal?.id,
+      title,
+      category,
+      items,
+      rawInput: editingMeal?.rawInput ?? initialDraft?.rawInput,
+      alsoSaveFavorite,
+      catalogEnabledByItemId,
+    });
 
-    if (validRawItems.length === 0) {
-      setError('Lütfen en az bir besin kalemi ve adı girin.');
+    if (!prepared.ok) {
+      setError(prepared.error);
       return;
     }
-
-    const catalogCandidatesToSave: SupplementCatalogCandidate[] = [];
-    if (mode === 'create') {
-      for (const item of validRawItems) {
-        if (
-          item.autoCatalogCandidate &&
-          (catalogEnabledByItemId[item.id] ?? true)
-        ) {
-          catalogCandidatesToSave.push({
-            ...item.autoCatalogCandidate,
-            macros: { ...item.autoCatalogCandidate.macros },
-          });
-        }
-      }
-    }
-
-    const cleanItems: FoodItem[] = validRawItems.map((item) => {
-      const rest = { ...item };
-      delete rest.autoCatalogCandidate;
-      return rest;
-    });
 
     setSaving(true);
     setError('');
     try {
-      await onConfirm({
-        title: title.trim() || cleanItems[0]?.name || MEAL_CATEGORY_LABELS[category],
-        category,
-        items: cleanItems,
-        rawInput: initialDraft?.rawInput,
-        alsoSaveFavorite,
-        catalogCandidatesToSave,
-      });
+      await onConfirm(prepared.payload);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Öğün kaydedilemedi.');
     } finally {
@@ -211,12 +233,12 @@ export function ConfirmationSheet({
 
   return (
     <AnimatePresence>
-      {open && initialDraft ? (
+      {open && hasSource ? (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center"
           role="dialog"
           aria-modal="true"
-          aria-label={mode === 'edit' ? 'Öğünü düzenle' : 'Öğün onayı ve düzenleme'}
+          aria-label={effectiveMode === 'edit' ? 'Öğünü düzenle' : 'Öğün onayı ve düzenleme'}
         >
           <motion.button
             type="button"
@@ -242,10 +264,12 @@ export function ConfirmationSheet({
             <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-4 py-3">
               <div>
                 <h2 className="text-base font-semibold text-zinc-100">
-                  {mode === 'edit' ? 'Öğünü Düzenle' : 'Öğün Özeti & Onay'}
+                  {effectiveMode === 'edit' ? 'Öğünü Düzenle' : 'Öğün Özeti & Onay'}
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Kalemleri kontrol edip düzenleyebilirsiniz.
+                  {effectiveMode === 'edit'
+                    ? 'Kayıtlı öğünü revize edin — mevcut kayıt güncellenir.'
+                    : 'Kalemleri kontrol edip düzenleyebilirsiniz.'}
                 </p>
               </div>
               <button
@@ -338,8 +362,15 @@ export function ConfirmationSheet({
                   </button>
                 </div>
 
+                {items.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-white/[0.12] bg-[#18181d]/60 px-3.5 py-5 text-center text-xs text-zinc-400">
+                    Tüm kalemler kaldırıldı. Yeni bir kalem ekleyin.
+                  </p>
+                ) : null}
+
                 {items.map((item) => {
-                  const candidate = mode === 'create' ? item.autoCatalogCandidate : undefined;
+                  const candidate =
+                    effectiveMode === 'create' ? item.autoCatalogCandidate : undefined;
                   const catalogEnabled = catalogEnabledByItemId[item.id] ?? true;
 
                   return (
@@ -393,46 +424,46 @@ export function ConfirmationSheet({
                         <div>
                           <label className="mb-1 block text-[11px] text-zinc-300">kcal</label>
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={item.macros.kcal}
+                            type="text"
+                            inputMode="decimal"
+                            value={getMacroInputValue(item, 'kcal')}
                             onChange={(e) => updateItemMacro(item.id, 'kcal', e.target.value)}
+                            onBlur={() => clearMacroDraft(item.id, 'kcal')}
                             className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                         <div>
                           <label className="mb-1 block text-[11px] text-sky-300">P (g)</label>
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={item.macros.protein}
+                            type="text"
+                            inputMode="decimal"
+                            value={getMacroInputValue(item, 'protein')}
                             onChange={(e) =>
                               updateItemMacro(item.id, 'protein', e.target.value)
                             }
+                            onBlur={() => clearMacroDraft(item.id, 'protein')}
                             className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                         <div>
                           <label className="mb-1 block text-[11px] text-amber-300">K (g)</label>
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={item.macros.carb}
+                            type="text"
+                            inputMode="decimal"
+                            value={getMacroInputValue(item, 'carb')}
                             onChange={(e) => updateItemMacro(item.id, 'carb', e.target.value)}
+                            onBlur={() => clearMacroDraft(item.id, 'carb')}
                             className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
                         <div>
                           <label className="mb-1 block text-[11px] text-rose-300">Y (g)</label>
                           <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={item.macros.fat}
+                            type="text"
+                            inputMode="decimal"
+                            value={getMacroInputValue(item, 'fat')}
                             onChange={(e) => updateItemMacro(item.id, 'fat', e.target.value)}
+                            onBlur={() => clearMacroDraft(item.id, 'fat')}
                             className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0f0f13] px-2 text-xs font-medium text-zinc-100 tabular-nums"
                           />
                         </div>
@@ -515,7 +546,7 @@ export function ConfirmationSheet({
                 className="inline-flex h-12 shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-amber-500/30 bg-amber-500/12 px-4 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-60"
               >
                 <Star className="h-4 w-4" aria-hidden="true" />
-                Kaydet + Favori
+                {effectiveMode === 'edit' ? 'Güncelle + Favori' : 'Kaydet + Favori'}
               </button>
               <button
                 type="button"
@@ -525,7 +556,7 @@ export function ConfirmationSheet({
               >
                 {saving
                   ? 'Kaydediliyor...'
-                  : mode === 'edit'
+                  : effectiveMode === 'edit'
                     ? 'Güncelle'
                     : 'Kaydet'}
               </button>

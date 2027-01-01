@@ -2,18 +2,24 @@ import type {
   BrandProduct,
   DailyGoals,
   FavoriteMeal,
+  FoodItem,
   ImportMode,
   MacroValues,
   MealEntry,
+  MealRecord,
+  MealUpdatePatch,
   NutritionBackupV1,
   SupplementBrand,
 } from '@/types/nutrition';
+
 import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
 import {
   buildBrandShortTag,
   normalizeBrandKey,
   normalizeProductKey,
 } from '@/utils/supplementMatch';
+
+export type { MealRecord, MealUpdatePatch };
 
 export const STORAGE_KEYS = {
   entries: 'nutri_v1_entries',
@@ -91,7 +97,9 @@ export interface NutritionStorageAdapter {
   getEntriesByDate(date: string): Promise<MealEntry[]>;
   addEntry(entry: Omit<MealEntry, 'id' | 'totalMacros'> & { id?: string }): Promise<MealEntry>;
   updateEntry(entry: MealEntry): Promise<MealEntry>;
+  updateMeal(id: string, patch: MealUpdatePatch): Promise<MealEntry | null>;
   deleteEntry(id: string): Promise<void>;
+  deleteMeal(id: string): Promise<void>;
 
   getFavorites(): Promise<FavoriteMeal[]>;
   saveFavorite(
@@ -160,6 +168,21 @@ function mergeById<T extends { id: string }>(existing: T[], incoming: T[]): T[] 
     map.set(item.id, item);
   }
   return Array.from(map.values());
+}
+
+function sanitizeMealItems(items: readonly FoodItem[]): FoodItem[] {
+  return items.map((item) => {
+    const sanitized: FoodItem = {
+      ...item,
+      id: item.id || createId('item'),
+      name: item.name.trim(),
+      amountText: item.amountText.trim() || '1 porsiyon',
+      quantity: Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1,
+      macros: sanitizeMacros(item.macros),
+    };
+    delete sanitized.autoCatalogCandidate;
+    return sanitized;
+  });
 }
 
 /**
@@ -268,22 +291,50 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
   }
 
   async updateEntry(entry: MealEntry): Promise<MealEntry> {
+    const updated = await this.updateMeal(entry.id, {
+      date: entry.date,
+      timestamp: entry.timestamp,
+      category: entry.category,
+      title: entry.title,
+      rawInput: entry.rawInput,
+      items: entry.items,
+      source: entry.source,
+    });
+    if (!updated) {
+      throw new Error('Güncellenecek öğün kaydı bulunamadı.');
+    }
+    return updated;
+  }
+
+  async updateMeal(id: string, patch: MealUpdatePatch): Promise<MealEntry | null> {
     const all = await this.getEntries();
-    const sanitizedItems = entry.items.map((item) => ({
-      ...item,
-      id: item.id || createId('item'),
-      quantity: Number.isFinite(item.quantity) && item.quantity > 0 ? item.quantity : 1,
-      macros: sanitizeMacros(item.macros),
-    }));
+    const existing = all.find((entry) => entry.id === id);
+    if (!existing) {
+      return null;
+    }
+
+    const nextItems =
+      patch.items !== undefined
+        ? sanitizeMealItems(patch.items).filter((item) => item.name.length > 0)
+        : sanitizeMealItems(existing.items);
+
+    if (nextItems.length === 0) {
+      throw new Error('Öğünde en az bir besin kalemi bulunmalıdır.');
+    }
+
+    const nextTitle =
+      patch.title !== undefined ? patch.title.trim() || undefined : existing.title;
+
     const updated: MealEntry = {
-      ...entry,
-      items: sanitizedItems,
-      totalMacros: calculateItemsTotal(sanitizedItems),
+      ...existing,
+      ...patch,
+      id: existing.id,
+      title: nextTitle,
+      items: nextItems,
+      totalMacros: calculateItemsTotal(nextItems),
     };
-    const exists = all.some((item) => item.id === entry.id);
-    const next = exists
-      ? all.map((item) => (item.id === entry.id ? updated : item))
-      : [updated, ...all];
+
+    const next = all.map((entry) => (entry.id === id ? updated : entry));
     this.writeJson(STORAGE_KEYS.entries, next);
     return updated;
   }
@@ -294,6 +345,10 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
       STORAGE_KEYS.entries,
       all.filter((entry) => entry.id !== id)
     );
+  }
+
+  async deleteMeal(id: string): Promise<void> {
+    await this.deleteEntry(id);
   }
 
   async getFavorites(): Promise<FavoriteMeal[]> {
@@ -651,3 +706,14 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
 }
 
 export const storageService: NutritionStorageAdapter = new LocalStorageNutritionService();
+
+export function updateMeal(
+  id: string,
+  patch: MealUpdatePatch
+): Promise<MealEntry | null> {
+  return storageService.updateMeal(id, patch);
+}
+
+export function deleteMeal(id: string): Promise<void> {
+  return storageService.deleteMeal(id);
+}

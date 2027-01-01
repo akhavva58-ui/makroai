@@ -47,6 +47,15 @@ export interface MealEntry {
   source: EntrySource;
 }
 
+export type MealRecord = MealEntry;
+
+export type MealUpdatePatch = Partial<
+  Pick<
+    MealEntry,
+    'title' | 'category' | 'items' | 'rawInput' | 'date' | 'timestamp' | 'source'
+  >
+>;
+
 export interface FavoriteMeal {
   id: string;
   name: string;

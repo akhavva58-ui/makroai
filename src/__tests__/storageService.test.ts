@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_GOALS,
+  deleteMeal,
   LocalStorageNutritionService,
   STORAGE_KEYS,
   StorageQuotaError,
+  updateMeal,
 } from '@/services/storageService';
+import { calculateItemsTotal, sumMacros } from '@/utils/macros';
 
 class MockStorage implements Storage {
   private store = new Map<string, string>();
@@ -236,5 +239,246 @@ describe('LocalStorageNutritionService', () => {
     const allBrands = await service.getBrands();
     expect(allBrands).toHaveLength(2);
     expect(allBrands.find((b) => b.name === 'HIQ')?.products).toHaveLength(1);
+  });
+
+  it('revises an existing meal via updateMeal without duplicating and refreshes daily totals', async () => {
+    const mealA = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T12:00:00.000Z',
+      category: 'ogle',
+      title: 'İlk Öğle',
+      rawInput: '200g tavuk, 100g pilav',
+      source: 'voice',
+      items: [
+        {
+          id: 'i_tavuk',
+          name: 'Tavuk Göğsü',
+          amountText: '200g',
+          quantity: 1,
+          macros: { kcal: 330, protein: 62, carb: 0, fat: 7 },
+        },
+        {
+          id: 'i_pilav',
+          name: 'Basmati Pilav',
+          amountText: '100g',
+          quantity: 1,
+          macros: { kcal: 130, protein: 2.7, carb: 28, fat: 0.3 },
+        },
+      ],
+    });
+    const mealB = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T08:00:00.000Z',
+      category: 'kahvalti',
+      title: 'Kahvaltı',
+      source: 'manual',
+      items: [
+        {
+          id: 'i_egg',
+          name: 'Yumurta',
+          amountText: '2 adet',
+          quantity: 1,
+          macros: { kcal: 150, protein: 12, carb: 1, fat: 10 },
+        },
+      ],
+    });
+
+    const revisedItems = [
+      {
+        id: 'i_tavuk',
+        name: 'Izgara Tavuk Göğsü',
+        amountText: '250g',
+        quantity: 1,
+        macros: { kcal: 410, protein: 77, carb: 0, fat: 8.5 },
+      },
+      {
+        id: 'i_ayran',
+        name: 'Ayran',
+        amountText: '1 bardak',
+        quantity: 1,
+        macros: { kcal: 70, protein: 3.5, carb: 5, fat: 3.5 },
+      },
+    ];
+
+    const updated = await service.updateMeal(mealA.id, {
+      title: 'Revize Akşam',
+      category: 'aksam',
+      items: revisedItems,
+    });
+
+    expect(updated).not.toBeNull();
+    expect(updated?.id).toBe(mealA.id);
+    expect(updated?.date).toBe('2027-01-01');
+    expect(updated?.timestamp).toBe('2027-01-01T12:00:00.000Z');
+    expect(updated?.source).toBe('voice');
+    expect(updated?.rawInput).toBe('200g tavuk, 100g pilav');
+    expect(updated?.title).toBe('Revize Akşam');
+    expect(updated?.category).toBe('aksam');
+    expect(updated?.items).toEqual(revisedItems);
+    expect(updated?.totalMacros).toEqual(calculateItemsTotal(revisedItems));
+
+    const entries = await service.getEntriesByDate('2027-01-01');
+    expect(entries).toHaveLength(2);
+    expect(entries.find((e) => e.id === mealB.id)).toEqual(mealB);
+
+    const dailyTotal = sumMacros(entries.map((e) => e.totalMacros));
+    expect(dailyTotal).toEqual({
+      kcal: 630,
+      protein: 92.5,
+      carb: 6,
+      fat: 22,
+    });
+  });
+
+  it('returns null without inserting when updateMeal id does not exist', async () => {
+    const result = await service.updateMeal('non_existent_id', {
+      title: 'Hayalet Öğün',
+      category: 'aksam',
+    });
+    expect(result).toBeNull();
+    expect(await service.getEntries()).toHaveLength(0);
+  });
+
+  it('rejects updateMeal with empty or blank-only items and leaves stored meal unchanged', async () => {
+    const existing = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T12:00:00.000Z',
+      category: 'ogle',
+      title: 'Korunacak Öğün',
+      source: 'manual',
+      items: [
+        {
+          id: 'i1',
+          name: 'Yulaf',
+          amountText: '80g',
+          quantity: 1,
+          macros: { kcal: 300, protein: 10, carb: 54, fat: 5 },
+        },
+      ],
+    });
+
+    await expect(service.updateMeal(existing.id, { items: [] })).rejects.toThrow();
+    await expect(
+      service.updateMeal(existing.id, {
+        items: [
+          {
+            id: 'i_blank',
+            name: '   ',
+            amountText: '100g',
+            quantity: 1,
+            macros: { kcal: 50, protein: 5, carb: 5, fat: 1 },
+          },
+        ],
+      })
+    ).rejects.toThrow();
+
+    const stored = await service.getEntries();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toEqual(existing);
+  });
+
+  it('strips autoCatalogCandidate and sanitizes negative/NaN values in updateMeal', async () => {
+    const existing = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T12:00:00.000Z',
+      category: 'ogle',
+      title: 'Test Öğün',
+      source: 'text',
+      items: [
+        {
+          id: 'i1',
+          name: 'Eski',
+          amountText: '100g',
+          quantity: 1,
+          macros: { kcal: 100, protein: 10, carb: 10, fat: 2 },
+        },
+      ],
+    });
+
+    const updated = await service.updateMeal(existing.id, {
+      items: [
+        {
+          id: 'i1',
+          name: '  Yeni Ürün  ',
+          amountText: '  ',
+          quantity: -3,
+          macros: { kcal: -50, protein: Number.NaN, carb: 12.34, fat: 4.56 },
+          autoCatalogCandidate: {
+            brandName: 'Brand',
+            productName: 'Prod',
+            servingLabel: '1 ölçek',
+            macros: { kcal: 100, protein: 20, carb: 1, fat: 1 },
+          },
+        },
+      ],
+    });
+
+    expect(updated?.items[0]?.name).toBe('Yeni Ürün');
+    expect(updated?.items[0]?.amountText).toBe('1 porsiyon');
+    expect(updated?.items[0]?.quantity).toBe(1);
+    expect(updated?.items[0]?.macros).toEqual({
+      kcal: 0,
+      protein: 0,
+      carb: 12.3,
+      fat: 4.6,
+    });
+    expect(updated?.items[0]?.autoCatalogCandidate).toBeUndefined();
+    expect(updated?.totalMacros).toEqual({
+      kcal: 0,
+      protein: 0,
+      carb: 12.3,
+      fat: 4.6,
+    });
+  });
+
+  it('deletes existing meal via deleteMeal consistently with deleteEntry and ignores unknown ids', async () => {
+    const meal = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T14:00:00.000Z',
+      category: 'ara_ogun',
+      title: 'Ara Öğün',
+      source: 'manual',
+      items: [
+        {
+          id: 'i1',
+          name: 'Muz',
+          amountText: '1 adet',
+          quantity: 1,
+          macros: { kcal: 105, protein: 1.3, carb: 27, fat: 0.4 },
+        },
+      ],
+    });
+
+    await service.deleteMeal('missing_id');
+    expect(await service.getEntries()).toHaveLength(1);
+
+    await service.deleteMeal(meal.id);
+    expect(await service.getEntries()).toHaveLength(0);
+  });
+
+  it('exports top-level updateMeal and deleteMeal helpers matching storageService', async () => {
+    const meal = await service.addEntry({
+      date: '2027-01-01',
+      timestamp: '2027-01-01T18:00:00.000Z',
+      category: 'aksam',
+      title: 'Başlangıç',
+      source: 'manual',
+      items: [
+        {
+          id: 'i1',
+          name: 'Somon',
+          amountText: '150g',
+          quantity: 1,
+          macros: { kcal: 310, protein: 30, carb: 0, fat: 20 },
+        },
+      ],
+    });
+
+    const revised = await updateMeal(meal.id, { title: 'Fırın Somon' });
+    expect(revised?.title).toBe('Fırın Somon');
+    expect(await service.getEntries()).toHaveLength(1);
+
+    await deleteMeal(meal.id);
+    expect(await service.getEntries()).toHaveLength(0);
   });
 });

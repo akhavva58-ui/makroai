@@ -22,7 +22,6 @@ import {
   type MealEntry,
   type ParseMealDraft,
   type SupplementBrand,
-  type SupplementCatalogCandidate,
 } from '@/types/nutrition';
 import {
   getDefaultMealCategoryForHour,
@@ -37,6 +36,10 @@ import {
   scaleMacros,
   sumMacros,
 } from '@/utils/macros';
+import {
+  applyMealUpdateInList,
+  type ConfirmedMealPayload,
+} from '@/utils/mealEditor';
 
 function triggerHaptic() {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -61,7 +64,6 @@ function HomePageContent() {
 
   const [supplementSheetOpen, setSupplementSheetOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmMode, setConfirmMode] = useState<'create' | 'edit'>('create');
   const [editingEntry, setEditingEntry] = useState<MealEntry | null>(null);
   const [activeDraft, setActiveDraft] = useState<ParseMealDraft | null>(null);
 
@@ -208,7 +210,6 @@ function HomePageContent() {
       }
 
       setEditingEntry(null);
-      setConfirmMode('create');
       setActiveDraft({
         title: payload.title || payload.items[0]?.name || 'Öğün',
         suggestedCategory: payload.suggestedCategory || getDefaultMealCategoryForHour(),
@@ -230,7 +231,6 @@ function HomePageContent() {
   const handleOpenManual = () => {
     const category = getDefaultMealCategoryForHour();
     setEditingEntry(null);
-    setConfirmMode('create');
     setActiveDraft({
       title: '',
       suggestedCategory: category,
@@ -250,45 +250,43 @@ function HomePageContent() {
     setConfirmOpen(true);
   };
 
-  const handleEditEntry = (entry: MealEntry) => {
-    setEditingEntry(entry);
-    setConfirmMode('edit');
-    setActiveDraft({
-      title: entry.title || MEAL_CATEGORY_LABELS[entry.category],
-      suggestedCategory: entry.category,
-      items: entry.items,
-      total: entry.totalMacros,
-      rawInput: entry.rawInput,
-      source: entry.source,
-    });
-    setConfirmOpen(true);
-  };
+  const handleCloseConfirmSheet = useCallback(() => {
+    setConfirmOpen(false);
+    setEditingEntry(null);
+    setActiveDraft(null);
+  }, []);
 
-  const handleConfirmMeal = async ({
-    title,
-    category,
-    items,
-    rawInput,
-    alsoSaveFavorite,
-    catalogCandidatesToSave,
-  }: {
-    title: string;
-    category: MealCategory;
-    items: FoodItem[];
-    rawInput?: string;
-    alsoSaveFavorite: boolean;
-    catalogCandidatesToSave?: SupplementCatalogCandidate[];
-  }) => {
+  const handleEditEntry = useCallback((entry: MealEntry) => {
+    setActiveDraft(null);
+    setEditingEntry(entry);
+    setConfirmOpen(true);
+  }, []);
+
+  const handleConfirmMeal = async (params: ConfirmedMealPayload) => {
+    const {
+      editingMealId,
+      title,
+      category,
+      items,
+      rawInput,
+      alsoSaveFavorite,
+      catalogCandidatesToSave,
+    } = params;
+    const targetMealId = editingMealId ?? editingEntry?.id;
+    const isEdit = Boolean(targetMealId);
+
     try {
-      if (confirmMode === 'edit' && editingEntry) {
-        await storageService.updateEntry({
-          ...editingEntry,
+      if (targetMealId) {
+        const updated = await storageService.updateMeal(targetMealId, {
           title,
           category,
           items,
           rawInput,
-          totalMacros: calculateItemsTotal(items),
         });
+        if (!updated) {
+          throw new Error('Güncellenecek öğün kaydı bulunamadı.');
+        }
+        setEntries((prev) => applyMealUpdateInList(prev, updated));
       } else {
         await storageService.addEntry({
           date: selectedDate,
@@ -311,7 +309,7 @@ function HomePageContent() {
       }
 
       let addedCatalogCount = 0;
-      if (catalogCandidatesToSave && catalogCandidatesToSave.length > 0) {
+      if (!isEdit && catalogCandidatesToSave.length > 0) {
         for (const candidate of catalogCandidatesToSave) {
           const result = await storageService.addBrandProduct({
             brandName: candidate.brandName,
@@ -328,22 +326,19 @@ function HomePageContent() {
       }
 
       triggerHaptic();
-      setConfirmOpen(false);
-      setEditingEntry(null);
-      setActiveDraft(null);
+      handleCloseConfirmSheet();
       await loadDayData(selectedDate);
-      const toastText =
-        confirmMode === 'edit'
-          ? alsoSaveFavorite
-            ? 'Güncellendi ve favorilere eklendi ✓'
-            : 'Öğün güncellendi ✓'
-          : addedCatalogCount > 0 && alsoSaveFavorite
-            ? 'Eklendi, favori ve supplementlere kaydedildi ✓'
-            : addedCatalogCount > 0
-              ? 'Eklendi ve supplementlere kaydedildi ✓'
-              : alsoSaveFavorite
-                ? 'Eklendi ve favori yapıldı ✓'
-                : 'Eklendi ✓';
+      const toastText = isEdit
+        ? alsoSaveFavorite
+          ? 'Güncellendi ve favorilere eklendi ✓'
+          : 'Öğün güncellendi ✓'
+        : addedCatalogCount > 0 && alsoSaveFavorite
+          ? 'Eklendi, favori ve supplementlere kaydedildi ✓'
+          : addedCatalogCount > 0
+            ? 'Eklendi ve supplementlere kaydedildi ✓'
+            : alsoSaveFavorite
+              ? 'Eklendi ve favori yapıldı ✓'
+              : 'Eklendi ✓';
       showToast(toastText);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Öğün kaydedilemedi.', {
@@ -475,7 +470,7 @@ function HomePageContent() {
 
   const handleDeleteEntry = async (entry: MealEntry) => {
     try {
-      await storageService.deleteEntry(entry.id);
+      await storageService.deleteMeal(entry.id);
       await loadDayData(selectedDate);
       showToast('Öğün silindi', {
         variant: 'info',
@@ -611,13 +606,10 @@ function HomePageContent() {
 
       <ConfirmationSheet
         open={confirmOpen}
-        mode={confirmMode}
+        mode={editingEntry ? 'edit' : 'create'}
+        editingMeal={editingEntry}
         initialDraft={activeDraft}
-        onClose={() => {
-          setConfirmOpen(false);
-          setEditingEntry(null);
-          setActiveDraft(null);
-        }}
+        onClose={handleCloseConfirmSheet}
         onConfirm={handleConfirmMeal}
       />
     </div>

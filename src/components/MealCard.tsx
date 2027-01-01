@@ -62,57 +62,81 @@ export function MealCard({
 
   return (
     <article className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#121216] transition-colors hover:border-white/[0.12]">
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
-        aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
-              {categoryLabel}
-            </span>
-            <span
-              className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-400"
-              title={sourceLabel}
-              aria-label={`Kaynak: ${sourceLabel}`}
-            >
-              <SourceBadgeIcon source={entry.source} />
-              <span className="sr-only">{sourceLabel}</span>
-            </span>
-            <span className="text-[11px] text-zinc-400 tabular-nums">
-              {formatTurkishTime(entry.timestamp)}
-            </span>
+      <div className="flex items-center gap-2 px-4 py-3.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-300">
+                {categoryLabel}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-400"
+                title={sourceLabel}
+                aria-label={`Kaynak: ${sourceLabel}`}
+              >
+                <SourceBadgeIcon source={entry.source} />
+                <span className="sr-only">{sourceLabel}</span>
+              </span>
+              <span className="text-[11px] text-zinc-400 tabular-nums">
+                {formatTurkishTime(entry.timestamp)}
+              </span>
+            </div>
+
+            <h3 className="mt-1.5 truncate text-[15px] font-semibold tracking-tight text-zinc-100">
+              {displayTitle}
+            </h3>
+
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums">
+              <span className="text-sky-300">P {formatMacroNumber(entry.totalMacros.protein, 1)}g</span>
+              <span className="text-amber-300">K {formatMacroNumber(entry.totalMacros.carb, 1)}g</span>
+              <span className="text-rose-300">Y {formatMacroNumber(entry.totalMacros.fat, 1)}g</span>
+            </div>
           </div>
 
-          <h3 className="mt-1.5 truncate text-[15px] font-semibold tracking-tight text-zinc-100">
-            {displayTitle}
-          </h3>
-
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums">
-            <span className="text-sky-300">P {formatMacroNumber(entry.totalMacros.protein, 1)}g</span>
-            <span className="text-amber-300">K {formatMacroNumber(entry.totalMacros.carb, 1)}g</span>
-            <span className="text-rose-300">Y {formatMacroNumber(entry.totalMacros.fat, 1)}g</span>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2.5">
-          <div className="text-right tabular-nums">
+          <div className="shrink-0 text-right tabular-nums">
             <span className="text-lg font-bold leading-none text-zinc-50">
               {formatMacroNumber(entry.totalMacros.kcal, 0)}
             </span>
             <span className="block text-[11px] text-zinc-400">kcal</span>
           </div>
-          <motion.span
-            animate={{ rotate: expanded ? 180 : 0 }}
-            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.05] text-zinc-400"
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onEdit(entry)}
+            aria-label={`${displayTitle} öğününü düzenle`}
+            title="Düzenle"
+            className="inline-flex h-8 items-center gap-1 rounded-xl bg-white/[0.06] px-2 text-xs font-medium text-zinc-200 transition-colors hover:bg-emerald-500/15 hover:text-emerald-300"
           >
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          </motion.span>
+            <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Düzenle</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            aria-label={
+              expanded ? `${displayTitle} detaylarını gizle` : `${displayTitle} detaylarını göster`
+            }
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.05] text-zinc-400 transition-colors hover:bg-white/[0.1] hover:text-zinc-200"
+          >
+            <motion.span
+              animate={{ rotate: expanded ? 180 : 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="flex items-center justify-center"
+            >
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </motion.span>
+          </button>
         </div>
-      </button>
+      </div>
 
       <AnimatePresence initial={false}>
         {expanded ? (
