@@ -8,10 +8,19 @@ import { DailySummary } from '@/components/DailySummary';
 import { DateHeader } from '@/components/DateHeader';
 import { InputBar } from '@/components/InputBar';
 import { MealCard } from '@/components/MealCard';
+import { OfflineQueueBanner } from '@/components/OfflineQueueBanner';
 import { QuickFavorites } from '@/components/QuickFavorites';
 import { SupplementPickerSheet } from '@/components/SupplementPickerSheet';
 import { ToastViewport, type ToastMessage } from '@/components/ToastViewport';
 import { WeeklySummaryCard } from '@/components/WeeklySummaryCard';
+import {
+  buildBrandsPayload,
+  enqueueOfflineMealRequest,
+  loadOfflineMealQueue,
+  processOfflineMealQueue,
+  removeOfflineMealRequest,
+  shouldQueueParseFailure,
+} from '@/services/offlineMealQueue';
 import { DEFAULT_GOALS, storageService } from '@/services/storageService';
 import {
   MEAL_CATEGORY_LABELS,
@@ -28,6 +37,7 @@ import type {
   DayModeMap,
   DayModePreference,
   GoalShiftConfig,
+  OfflineMealQueueItem,
   WorkoutSession,
 } from '@/types/phase2';
 import { buildSevenDayNutritionSummary } from '@/utils/analytics';
@@ -88,9 +98,16 @@ function HomePageContent() {
   const [activeDraft, setActiveDraft] = useState<ParseMealDraft | null>(null);
 
   const [autoRecordSignal, setAutoRecordSignal] = useState(0);
+  const [queuedMeals, setQueuedMeals] = useState<OfflineMealQueueItem[]>([]);
+  const [isOnline, setIsOnline] = useState(true);
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastTimersRef = useRef<Map<string, number>>(new Map());
   const handledModeParamRef = useRef(false);
+  const brandsRef = useRef<SupplementBrand[]>([]);
+  const selectedDateRef = useRef<string>(todayDate);
+  const queueProcessingRef = useRef(false);
+  const initialQueueAutoFlushRef = useRef(false);
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id);
@@ -240,9 +257,132 @@ function HomePageContent() {
     [selectedDate, showToast]
   );
 
+  useEffect(() => {
+    brandsRef.current = brands;
+  }, [brands]);
+
+  useEffect(() => {
+    selectedDateRef.current = selectedDate;
+  }, [selectedDate]);
+
+  const flushOfflineQueue = useCallback(
+    async (options?: { onlyItemId?: string; force?: boolean; silent?: boolean }) => {
+      if (queueProcessingRef.current) return;
+      const pending = loadOfflineMealQueue();
+      if (pending.length === 0) {
+        setQueuedMeals([]);
+        return;
+      }
+
+      queueProcessingRef.current = true;
+      setIsSyncingQueue(true);
+      try {
+        const result = await processOfflineMealQueue({
+          brands: brandsRef.current,
+          addEntry: (entry) => storageService.addEntry(entry),
+          onlyItemId: options?.onlyItemId,
+          force: options?.force,
+        });
+        setQueuedMeals(result.items);
+
+        if (result.succeeded.length > 0) {
+          await loadDayData(selectedDateRef.current);
+          showToast(
+            result.succeeded.length === 1
+              ? 'Bekleyen öğün işlendi ve eklendi ✓'
+              : `${result.succeeded.length} bekleyen öğün otomatik işlendi ✓`,
+            { variant: 'success', durationMs: 3600 }
+          );
+        } else if (options?.force && result.failedCount > 0) {
+          showToast('İstek henüz işlenemedi; kuyrukta saklanmaya devam ediyor.', {
+            variant: 'error',
+            durationMs: 4200,
+          });
+        } else if (options?.force && result.skippedOffline && !options.silent) {
+          showToast('Hâlâ çevrimdışısınız. Bağlantı gelince otomatik denenecek.', {
+            variant: 'info',
+          });
+        }
+      } finally {
+        queueProcessingRef.current = false;
+        setIsSyncingQueue(false);
+      }
+    },
+    [loadDayData, showToast]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setQueuedMeals(loadOfflineMealQueue());
+    setIsOnline(typeof navigator === 'undefined' ? true : navigator.onLine !== false);
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      void flushOfflineQueue({ force: false, silent: true });
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    const handleFocus = () => {
+      const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      setIsOnline(onlineNow);
+      if (onlineNow) {
+        void flushOfflineQueue({ force: false, silent: true });
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleFocus();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [flushOfflineQueue]);
+
+  useEffect(() => {
+    if (loading || initialQueueAutoFlushRef.current) return;
+    initialQueueAutoFlushRef.current = true;
+    const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    if (onlineNow && loadOfflineMealQueue().length > 0) {
+      void flushOfflineQueue({ force: false, silent: true });
+    }
+  }, [loading, flushOfflineQueue]);
+
+  const handleRemoveQueuedMeal = useCallback((id: string) => {
+    setQueuedMeals(removeOfflineMealRequest(id));
+  }, []);
+
   const handleParseMeal = async () => {
     const trimmed = inputText.trim();
     if (!trimmed) return;
+
+    const currentHour = new Date().getHours();
+    const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    if (isOfflineNow) {
+      const { items: nextQueue } = enqueueOfflineMealRequest({
+        text: trimmed,
+        date: selectedDate,
+        currentHour,
+        lastError: 'Çevrimdışı olduğu için kuyruğa alındı.',
+      });
+      setQueuedMeals(nextQueue);
+      setInputText('');
+      showToast(
+        'Çevrimdışı: Öğün isteği kuyruğa kaydedildi. Bağlantı gelince otomatik işlenecek.',
+        { variant: 'info', durationMs: 4200 }
+      );
+      return;
+    }
 
     setIsParsing(true);
     try {
@@ -251,17 +391,8 @@ function HomePageContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: trimmed,
-          brands: brands.map((b) => ({
-            id: b.id,
-            name: b.name,
-            products: b.products.map((p) => ({
-              id: p.id,
-              name: p.name,
-              servingLabel: p.servingLabel,
-              macros: p.macros,
-            })),
-          })),
-          currentHour: new Date().getHours(),
+          brands: buildBrandsPayload(brands),
+          currentHour,
         }),
       });
 
@@ -279,10 +410,23 @@ function HomePageContent() {
       }
 
       if (!response.ok) {
-        showToast(
-          payload.error || 'Öğün analiz edilemedi. Lütfen tekrar deneyin.',
-          { variant: 'error', durationMs: 4200 }
-        );
+        const errorText = payload.error || 'Öğün analiz edilemedi. Lütfen tekrar deneyin.';
+        if (shouldQueueParseFailure({ status: response.status })) {
+          const { items: nextQueue } = enqueueOfflineMealRequest({
+            text: trimmed,
+            date: selectedDate,
+            currentHour,
+            lastError: errorText,
+          });
+          setQueuedMeals(nextQueue);
+          setInputText('');
+          showToast(
+            'Sunucu yanıt vermedi. İstek kuyruğa alındı ve otomatik tekrar denenecek.',
+            { variant: 'info', durationMs: 4500 }
+          );
+          return;
+        }
+        showToast(errorText, { variant: 'error', durationMs: 4200 });
         return;
       }
 
@@ -302,9 +446,18 @@ function HomePageContent() {
       });
       setConfirmOpen(true);
     } catch {
-      showToast('Bağlantı hatası. İnternetinizi kontrol edip tekrar deneyin.', {
-        variant: 'error',
+      const { items: nextQueue } = enqueueOfflineMealRequest({
+        text: trimmed,
+        date: selectedDate,
+        currentHour,
+        lastError: 'Bağlantı hatası nedeniyle kuyruğa alındı.',
       });
+      setQueuedMeals(nextQueue);
+      setInputText('');
+      showToast(
+        'Bağlantı hatası. İstek kayıpsız kuyruğa alındı; çevrimiçi olunca otomatik denenecek.',
+        { variant: 'info', durationMs: 4500 }
+      );
     } finally {
       setIsParsing(false);
     }
@@ -683,6 +836,16 @@ function HomePageContent() {
           favorites={favorites}
           onQuickAddFavorite={(fav) => void handleQuickAddFavorite(fav)}
           onOpenSupplements={() => setSupplementSheetOpen(true)}
+        />
+
+        <OfflineQueueBanner
+          items={queuedMeals}
+          todayDate={todayDate}
+          isOnline={isOnline}
+          isSyncing={isSyncingQueue}
+          onRetryItem={(id) => void flushOfflineQueue({ onlyItemId: id, force: true })}
+          onRetryAll={() => void flushOfflineQueue({ force: true })}
+          onRemoveItem={handleRemoveQueuedMeal}
         />
 
         <main className="min-w-0 flex-1 px-4 pt-3">

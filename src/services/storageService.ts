@@ -13,6 +13,7 @@ import type {
 } from '@/types/nutrition';
 
 import type {
+  BackupUndoSnapshot,
   BodyMeasurement,
   DayModeMap,
   DayModePreference,
@@ -38,7 +39,7 @@ import {
   normalizeProductKey,
 } from '@/utils/supplementMatch';
 
-export type { MealRecord, MealUpdatePatch };
+export type { BackupUndoSnapshot, MealRecord, MealUpdatePatch };
 
 export const STORAGE_KEYS = {
   entries: 'nutri_v1_entries',
@@ -50,6 +51,8 @@ export const STORAGE_KEYS = {
   dayModes: 'nutri_v2_day_modes',
   goalShiftConfig: 'nutri_v2_goal_shift',
   importMeta: 'nutri_v2_import_meta',
+  offlineMealQueue: 'nutri_v2_offline_meal_queue',
+  backupUndoSnapshot: 'nutri_v2_backup_undo',
 } as const;
 
 export const DEFAULT_GOALS: DailyGoals = {
@@ -175,6 +178,16 @@ export interface NutritionStorageAdapter {
 
   exportAllData(): Promise<NutritionBackupV1>;
   importAllData(backup: NutritionBackupV1, mode: ImportMode): Promise<void>;
+  importAllDataWithUndo(
+    backup: NutritionBackupV1,
+    mode: ImportMode
+  ): Promise<BackupUndoSnapshot>;
+  getBackupUndoSnapshot(): Promise<BackupUndoSnapshot | null>;
+  undoLastBackupImport(): Promise<{
+    restored: boolean;
+    snapshot: BackupUndoSnapshot | null;
+  }>;
+  clearBackupUndoSnapshot(): Promise<void>;
 
   getGoalShiftConfig(): Promise<GoalShiftConfig>;
   saveGoalShiftConfig(config: GoalShiftConfig): Promise<GoalShiftConfig>;
@@ -943,6 +956,87 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
     this.writeJson(STORAGE_KEYS.entries, mergeById(currentEntries, backup.entries));
     this.writeJson(STORAGE_KEYS.favorites, mergeById(currentFavorites, backup.favorites));
     this.writeJson(STORAGE_KEYS.brands, mergeById(currentBrands, backup.brands));
+  }
+
+  async getBackupUndoSnapshot(): Promise<BackupUndoSnapshot | null> {
+    const raw = this.readJson<unknown>(STORAGE_KEYS.backupUndoSnapshot, null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    const candidate = raw as Partial<BackupUndoSnapshot>;
+    const prev = candidate.previousData;
+    if (
+      typeof candidate.createdAt !== 'string' ||
+      (candidate.importMode !== 'merge' && candidate.importMode !== 'replace') ||
+      !prev ||
+      typeof prev !== 'object' ||
+      prev.version !== 1 ||
+      !Array.isArray(prev.entries) ||
+      !Array.isArray(prev.favorites) ||
+      !Array.isArray(prev.brands) ||
+      !prev.goals ||
+      typeof prev.goals !== 'object'
+    ) {
+      return null;
+    }
+    return candidate as BackupUndoSnapshot;
+  }
+
+  async clearBackupUndoSnapshot(): Promise<void> {
+    const storage = this.getStorage();
+    if (!storage) return;
+    try {
+      storage.removeItem(STORAGE_KEYS.backupUndoSnapshot);
+    } catch {
+      // Ignore removal error in restricted storage environments
+    }
+  }
+
+  async importAllDataWithUndo(
+    backup: NutritionBackupV1,
+    mode: ImportMode
+  ): Promise<BackupUndoSnapshot> {
+    const previousData = await this.exportAllData();
+    const snapshot: BackupUndoSnapshot = {
+      createdAt: new Date().toISOString(),
+      importMode: mode,
+      importedSummary: {
+        entries: backup.entries.length,
+        favorites: backup.favorites.length,
+        brands: backup.brands.length,
+      },
+      previousData,
+    };
+
+    this.writeJson(STORAGE_KEYS.backupUndoSnapshot, snapshot);
+
+    try {
+      await this.importAllData(backup, mode);
+    } catch (err) {
+      // Best-effort rollback if writing new backup fails (e.g. quota exceeded)
+      try {
+        await this.importAllData(previousData, 'replace');
+      } catch {
+        // Leave original error to propagate
+      }
+      throw err;
+    }
+
+    return snapshot;
+  }
+
+  async undoLastBackupImport(): Promise<{
+    restored: boolean;
+    snapshot: BackupUndoSnapshot | null;
+  }> {
+    const snapshot = await this.getBackupUndoSnapshot();
+    if (!snapshot) {
+      return { restored: false, snapshot: null };
+    }
+
+    await this.importAllData(snapshot.previousData, 'replace');
+    await this.clearBackupUndoSnapshot();
+    return { restored: true, snapshot };
   }
 
   async getGoalShiftConfig(): Promise<GoalShiftConfig> {

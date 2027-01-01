@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   Download,
   Dumbbell,
   FileSpreadsheet,
@@ -27,6 +29,7 @@ import {
   parseWorkoutsFile,
 } from '@/services/hevyImportService';
 import {
+  type BackupUndoSnapshot,
   DEFAULT_GOALS,
   storageService,
   type UpdateBrandProductInput,
@@ -47,6 +50,7 @@ import type {
 } from '@/types/phase2';
 import { getLocalDateString } from '@/utils/date';
 import {
+  type BackupValidationMetadata,
   createBackupJson,
   entriesToCsv,
   parseBackupJson,
@@ -110,8 +114,16 @@ export default function SettingsPage() {
     product: BrandProduct;
   } | null>(null);
 
-  // Backup import preview state
+  // Backup import preview & undo state
   const [pendingBackup, setPendingBackup] = useState<NutritionBackupV1 | null>(null);
+  const [pendingBackupMeta, setPendingBackupMeta] =
+    useState<BackupValidationMetadata | null>(null);
+  const [backupValidationError, setBackupValidationError] = useState<{
+    error: string;
+    details?: string[];
+  } | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<BackupUndoSnapshot | null>(null);
+  const [undoingImport, setUndoingImport] = useState(false);
   const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -162,6 +174,7 @@ export default function SettingsPage() {
         loadedWorkouts,
         loadedDayModes,
         loadedMeta,
+        loadedUndoSnapshot,
       ] = await Promise.all([
         storageService.getGoals(),
         storageService.getGoalShiftConfig(),
@@ -169,6 +182,7 @@ export default function SettingsPage() {
         storageService.getWorkouts(),
         storageService.getDayModes(),
         storageService.getImportMeta(),
+        storageService.getBackupUndoSnapshot(),
       ]);
       setGoals(loadedGoals);
       setGoalShift(loadedShift);
@@ -176,6 +190,7 @@ export default function SettingsPage() {
       setWorkouts(loadedWorkouts);
       setDayModes(loadedDayModes);
       setImportMeta(loadedMeta);
+      setUndoSnapshot(loadedUndoSnapshot);
     } catch {
       showToast('Ayarlar yüklenemedi.', 'error');
     } finally {
@@ -476,11 +491,21 @@ export default function SettingsPage() {
       const text = await file.text();
       const parsed = parseBackupJson(text);
       if (!parsed.ok) {
+        setPendingBackup(null);
+        setPendingBackupMeta(null);
+        setBackupValidationError({ error: parsed.error, details: parsed.details });
         showToast(parsed.error, 'error');
         return;
       }
+      setBackupValidationError(null);
       setPendingBackup(parsed.data);
+      setPendingBackupMeta(parsed.summary);
     } catch {
+      setPendingBackup(null);
+      setPendingBackupMeta(null);
+      setBackupValidationError({
+        error: 'Dosya okunamadı. Lütfen tekrar deneyin.',
+      });
       showToast('Dosya okunamadı. Lütfen tekrar deneyin.', 'error');
     }
   };
@@ -489,18 +514,50 @@ export default function SettingsPage() {
     if (!pendingBackup) return;
     setImporting(true);
     try {
-      await storageService.importAllData(pendingBackup, mode);
+      const snapshot = await storageService.importAllDataWithUndo(pendingBackup, mode);
       setPendingBackup(null);
+      setPendingBackupMeta(null);
+      setBackupValidationError(null);
+      setUndoSnapshot(snapshot);
       await loadData();
       showToast(
         mode === 'replace'
-          ? 'Yedek geri yüklendi (üzerine yazıldı) ✓'
-          : 'Yedek verileri birleştirildi ✓'
+          ? 'Yedek geri yüklendi. Gerekirse tek adımda geri alabilirsiniz ✓'
+          : 'Yedek verileri birleştirildi. Gerekirse tek adımda geri alabilirsiniz ✓'
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'İçe aktarma başarısız.', 'error');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleUndoBackupImport = async () => {
+    if (!undoSnapshot || undoingImport) return;
+    setUndoingImport(true);
+    try {
+      const result = await storageService.undoLastBackupImport();
+      if (result.restored) {
+        setUndoSnapshot(null);
+        await loadData();
+        showToast('Son yedek içe aktarma geri alındı ✓', 'info');
+      } else {
+        setUndoSnapshot(null);
+        showToast('Geri alınacak bir anlık görüntü bulunamadı.', 'info');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Geri alma başarısız.', 'error');
+    } finally {
+      setUndoingImport(false);
+    }
+  };
+
+  const handleDismissUndoSnapshot = async () => {
+    try {
+      await storageService.clearBackupUndoSnapshot();
+      setUndoSnapshot(null);
+    } catch {
+      setUndoSnapshot(null);
     }
   };
 
@@ -1053,14 +1110,68 @@ export default function SettingsPage() {
             JSON Yedek İçe Aktar
           </button>
 
+          {backupValidationError ? (
+            <div
+              role="alert"
+              className="mt-3 rounded-2xl border border-rose-500/35 bg-rose-500/[0.08] p-3.5"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-rose-300"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-rose-200">
+                    Yedek doğrulama başarısız
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-200">
+                    {backupValidationError.error}
+                  </p>
+                  {backupValidationError.details &&
+                  backupValidationError.details.length > 0 ? (
+                    <ul className="mt-2 space-y-1 text-[11px] text-rose-200/90">
+                      {backupValidationError.details.map((detail) => (
+                        <li key={detail} className="break-words">
+                          • {detail}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              </div>
+              <div className="mt-2.5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setBackupValidationError(null)}
+                  className="h-8 rounded-lg px-2.5 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                >
+                  Kapat
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {pendingBackup ? (
             <div className="mt-3 rounded-2xl border border-amber-500/30 bg-amber-500/[0.06] p-3.5">
-              <p className="text-xs font-semibold text-amber-200">
-                Yedek dosyası hazır:
-              </p>
-              <p className="mt-1 text-xs text-zinc-300 tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Şema Doğrulandı · Sürüm {pendingBackupMeta?.version ?? 1}</span>
+                </p>
+                {pendingBackupMeta?.exportedAt ? (
+                  <span className="text-[10px] text-zinc-400 tabular-nums">
+                    {formatImportTimestamp(pendingBackupMeta.exportedAt)}
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-1.5 text-xs text-zinc-200 tabular-nums">
                 {pendingBackup.entries.length} öğün · {pendingBackup.favorites.length}{' '}
                 favori · {pendingBackup.brands.length} marka
+                {pendingBackupMeta ? ` (${pendingBackupMeta.productCount} ürün)` : ''}
+              </p>
+              <p className="mt-1 text-[11px] text-zinc-400">
+                Uygulamadan önce mevcut verilerin tek adımlık geri alma anlık görüntüsü
+                saklanır.
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
@@ -1082,10 +1193,52 @@ export default function SettingsPage() {
                 <button
                   type="button"
                   disabled={importing}
-                  onClick={() => setPendingBackup(null)}
+                  onClick={() => {
+                    setPendingBackup(null);
+                    setPendingBackupMeta(null);
+                  }}
                   className="h-9 rounded-xl px-3 text-xs text-zinc-400 hover:text-white"
                 >
                   İptal
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {undoSnapshot ? (
+            <div className="mt-3 rounded-2xl border border-sky-500/30 bg-sky-500/[0.06] p-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-sky-200">
+                    Tek adımlık geri alma hazır
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-zinc-300 tabular-nums">
+                    Son işlem:{' '}
+                    {undoSnapshot.importMode === 'replace' ? 'Üzerine Yaz' : 'Birleştir'} ·{' '}
+                    {formatImportTimestamp(undoSnapshot.createdAt)} · Önceki:{' '}
+                    {undoSnapshot.previousData.entries.length} öğün
+                  </p>
+                </div>
+              </div>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={undoingImport}
+                  onClick={() => void handleUndoBackupImport()}
+                  className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500/20 px-3 text-xs font-semibold text-sky-100 border border-sky-500/35 transition-colors hover:bg-sky-500/30 disabled:opacity-60"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {undoingImport ? 'Geri Alınıyor...' : 'Son İçe Aktarmayı Geri Al'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={undoingImport}
+                  onClick={() => void handleDismissUndoSnapshot()}
+                  className="h-9 rounded-xl px-3 text-xs text-zinc-400 hover:text-white"
+                >
+                  Kapat
                 </button>
               </div>
             </div>

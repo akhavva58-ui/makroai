@@ -31,9 +31,11 @@ import type {
   WorkoutSession,
 } from '@/types/phase2';
 import {
+  ANALYSIS_PERIOD_OPTIONS,
+  type AnalysisPeriodDays,
   buildAnalyticsRecommendations,
   buildHevyAndMeasurementAnalytics,
-  buildSevenDayNutritionSummary,
+  buildPeriodNutritionSummary,
   EXPORT_REMINDER_TEXT,
 } from '@/utils/analytics';
 import {
@@ -58,6 +60,7 @@ export interface AnalizInitialData {
 
 export interface AnalizPageClientProps {
   initialTab?: AnalizTab;
+  initialPeriod?: AnalysisPeriodDays;
   initialData?: AnalizInitialData;
 }
 
@@ -139,6 +142,7 @@ function RecommendationCard({ rec }: { rec: AnalyticsRecommendation }) {
 
 export function AnalizPageClient({
   initialTab = 'genel',
+  initialPeriod = 7,
   initialData,
 }: AnalizPageClientProps) {
   const hasInitialData = initialData !== undefined;
@@ -146,6 +150,8 @@ export function AnalizPageClient({
   const todayDate = initialData?.todayDate ?? fallbackToday;
 
   const [activeTab, setActiveTab] = useState<AnalizTab>(initialTab);
+  const [periodDays, setPeriodDays] = useState<AnalysisPeriodDays>(initialPeriod);
+  const [showEmptyDays, setShowEmptyDays] = useState(false);
   const [loading, setLoading] = useState(!hasInitialData);
 
   const [baseGoals, setBaseGoals] = useState<DailyGoals>(
@@ -200,7 +206,7 @@ export function AnalizPageClient({
     if (panelRef.current) {
       panelRef.current.scrollTop = 0;
     }
-  }, [activeTab]);
+  }, [activeTab, periodDays]);
 
   const loadData = useCallback(async () => {
     try {
@@ -259,15 +265,16 @@ export function AnalizPageClient({
 
   const summary = useMemo(
     () =>
-      buildSevenDayNutritionSummary({
+      buildPeriodNutritionSummary({
         endDate: todayDate,
+        periodDays,
         entries,
         baseGoals,
         workouts,
         dayModes,
         goalShiftConfig,
       }),
-    [todayDate, entries, baseGoals, workouts, dayModes, goalShiftConfig]
+    [todayDate, periodDays, entries, baseGoals, workouts, dayModes, goalShiftConfig]
   );
 
   const recommendations = useMemo(
@@ -279,6 +286,19 @@ export function AnalizPageClient({
     () => buildHevyAndMeasurementAnalytics(workouts, measurements, summary),
     [workouts, measurements, summary]
   );
+
+  const avgMacroShare = useMemo(() => {
+    if (summary.loggedDaysCount === 0) return null;
+    const pKcal = Math.max(0, summary.avgProtein ?? 0) * 4;
+    const cKcal = Math.max(0, summary.avgCarb ?? 0) * 4;
+    const fKcal = Math.max(0, summary.avgFat ?? 0) * 9;
+    const total = pKcal + cKcal + fKcal;
+    if (total <= 0) return null;
+    const proteinPct = Math.round((pKcal / total) * 100);
+    const carbPct = Math.round((cKcal / total) * 100);
+    const fatPct = Math.max(0, 100 - proteinPct - carbPct);
+    return { proteinPct, carbPct, fatPct };
+  }, [summary]);
 
   const chartMaxKcal = useMemo(() => {
     const values = summary.days.flatMap((d) => [
@@ -382,7 +402,8 @@ export function AnalizPageClient({
               <p className="flex items-center gap-1 text-xs text-zinc-400 tabular-nums">
                 <Calendar className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>
-                  {formatShortDay(summary.startDate)} – {formatShortDay(summary.endDate)}
+                  {formatShortDay(summary.startDate)} – {formatShortDay(summary.endDate)} ·{' '}
+                  {periodDays}G
                 </span>
               </p>
             </div>
@@ -397,31 +418,64 @@ export function AnalizPageClient({
           </Link>
         </header>
 
-        {/* Top 3-tab selector (single-column layout, never split-screen) */}
-        <div
-          role="tablist"
-          aria-label="Analiz sekmeleri"
-          className="grid min-w-0 shrink-0 grid-cols-3 gap-1 rounded-2xl border border-white/[0.08] bg-[#121216] p-1"
-        >
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-9 min-w-0 truncate rounded-xl px-2 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-emerald-500 text-zinc-950'
-                    : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        {/* Top 3-tab selector and compact period selector */}
+        <div className="min-w-0 shrink-0 space-y-2">
+          <div
+            role="tablist"
+            aria-label="Analiz sekmeleri"
+            className="grid min-w-0 shrink-0 grid-cols-3 gap-1 rounded-2xl border border-white/[0.08] bg-[#121216] p-1"
+          >
+            {tabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`h-9 min-w-0 truncate rounded-xl px-2 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex min-w-0 items-center justify-between gap-2 px-0.5">
+            <span className="text-[11px] font-medium text-zinc-400">Dönem</span>
+            <div
+              role="group"
+              aria-label="Analiz dönemi"
+              className="grid shrink-0 grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-[#121216] p-0.5"
+            >
+              {ANALYSIS_PERIOD_OPTIONS.map((option) => {
+                const selected = periodDays === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setPeriodDays(option);
+                      setShowEmptyDays(false);
+                    }}
+                    className={`h-7 min-w-[44px] rounded-lg px-2.5 text-[11px] font-semibold tabular-nums transition-colors ${
+                      selected
+                        ? 'bg-white/[0.14] text-zinc-50'
+                        : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+                    }`}
+                  >
+                    {option}G
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         {loading ? (
@@ -440,14 +494,14 @@ export function AnalizPageClient({
             aria-label="Genel analiz"
             className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-clip overflow-y-auto overscroll-y-contain pb-[max(4rem,env(safe-area-inset-bottom))] touch-pan-y [-webkit-overflow-scrolling:touch]"
           >
-            {/* 7-day metric grid */}
+            {/* Period metric grid */}
             <section className="min-h-0 min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4 touch-pan-y">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-zinc-100">
-                  7 Günlük Özet
+                  {periodDays} Günlük Özet
                 </h2>
                 <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums">
-                  {summary.loggedDaysCount}/7 gün kayıtlı
+                  {summary.loggedDaysCount}/{periodDays} gün kayıtlı
                 </span>
               </div>
 
@@ -467,7 +521,7 @@ export function AnalizPageClient({
                 </div>
 
                 <div className="min-w-0 rounded-2xl bg-[#18181d] p-3">
-                  <p className="text-[11px] text-zinc-400">Net 7G Açık / Fazla</p>
+                  <p className="text-[11px] text-zinc-400">Net {periodDays}G Açık / Fazla</p>
                   <p className={`mt-1 text-xl font-bold tabular-nums ${netBalanceColor}`}>
                     {netBalanceLabel}
                   </p>
@@ -535,7 +589,7 @@ export function AnalizPageClient({
 
             {/* Compact İdman Özeti card */}
             {(() => {
-              const { latestSession, trainingDaysLast7, highlight } =
+              const { latestSession, trainingDaysInPeriod, highlight } =
                 hevyAnalytics.workoutOverview;
               const todayGoalInfo = summary.days[summary.days.length - 1]?.goalInfo;
               const isManualTraining = todayGoalInfo?.preference === 'training';
@@ -554,7 +608,7 @@ export function AnalizPageClient({
                       <h2 className="text-sm font-semibold text-zinc-100">İdman Özeti</h2>
                     </div>
                     <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums">
-                      Son 7g: {trainingDaysLast7} idman
+                      Son {periodDays}g: {trainingDaysInPeriod} idman
                     </span>
                   </div>
 
@@ -656,54 +710,121 @@ export function AnalizPageClient({
                 <h2 className="text-sm font-semibold text-zinc-100">
                   Gün Bazlı Kalori
                 </h2>
-                <span className="text-[11px] text-zinc-400">Çizgi: Günlük hedef</span>
+                <span className="text-[11px] text-zinc-400">
+                  Çizgi: Günlük hedef · {periodDays}G
+                </span>
               </div>
 
-              <div className="mt-4 grid h-40 min-w-0 grid-cols-7 items-stretch gap-1.5 px-0.5">
-                {summary.days.map((day) => {
-                  const intakePct = day.isLogged
-                    ? Math.min(100, Math.max(4, (day.totals.kcal / chartMaxKcal) * 100))
-                    : 0;
-                  const targetPct = Math.min(
-                    96,
-                    Math.max(4, (day.goalInfo.effectiveGoals.kcal / chartMaxKcal) * 100)
-                  );
-                  const isOver =
-                    day.isLogged && day.totals.kcal > day.goalInfo.effectiveGoals.kcal;
+              {periodDays === 7 ? (
+                <div className="mt-4 grid h-40 min-w-0 grid-cols-7 items-stretch gap-1.5 px-0.5">
+                  {summary.days.map((day) => {
+                    const intakePct = day.isLogged
+                      ? Math.min(100, Math.max(4, (day.totals.kcal / chartMaxKcal) * 100))
+                      : 0;
+                    const targetPct = Math.min(
+                      96,
+                      Math.max(4, (day.goalInfo.effectiveGoals.kcal / chartMaxKcal) * 100)
+                    );
+                    const isOver =
+                      day.isLogged && day.totals.kcal > day.goalInfo.effectiveGoals.kcal;
 
-                  return (
-                    <div
-                      key={day.date}
-                      className="flex min-h-0 min-w-0 flex-col items-center justify-end gap-1"
-                    >
-                      <span className="shrink-0 text-[9px] font-medium text-zinc-400 tabular-nums">
-                        {day.isLogged ? formatMacroNumber(day.totals.kcal, 0) : '—'}
-                      </span>
-                      <div className="relative flex min-h-0 w-full flex-1 items-end justify-center rounded-lg bg-white/[0.04]">
-                        {/* Per-day target marker */}
-                        <span
-                          aria-hidden="true"
-                          style={{ bottom: `${targetPct}%` }}
-                          className="pointer-events-none absolute inset-x-0.5 h-0.5 rounded-full bg-white/45"
-                        />
-                        {day.isLogged ? (
-                          <div
-                            style={{ height: `${intakePct}%` }}
-                            className={`w-full rounded-t-lg transition-all ${
-                              isOver ? 'bg-orange-400/90' : 'bg-emerald-500/90'
-                            }`}
+                    return (
+                      <div
+                        key={day.date}
+                        className="flex min-h-0 min-w-0 flex-col items-center justify-end gap-1"
+                      >
+                        <span className="shrink-0 text-[9px] font-medium text-zinc-400 tabular-nums">
+                          {day.isLogged ? formatMacroNumber(day.totals.kcal, 0) : '—'}
+                        </span>
+                        <div className="relative flex min-h-0 w-full flex-1 items-end justify-center rounded-lg bg-white/[0.04]">
+                          {/* Per-day target marker */}
+                          <span
+                            aria-hidden="true"
+                            style={{ bottom: `${targetPct}%` }}
+                            className="pointer-events-none absolute inset-x-0.5 h-0.5 rounded-full bg-white/45"
                           />
-                        ) : (
-                          <div className="mb-1 h-4 w-3/4 rounded border border-dashed border-white/[0.15]" />
-                        )}
+                          {day.isLogged ? (
+                            <div
+                              style={{ height: `${intakePct}%` }}
+                              className={`w-full rounded-t-lg transition-all ${
+                                isOver ? 'bg-orange-400/90' : 'bg-emerald-500/90'
+                              }`}
+                            />
+                          ) : (
+                            <div className="mb-1 h-4 w-3/4 rounded border border-dashed border-white/[0.15]" />
+                          )}
+                        </div>
+                        <span className="shrink-0 text-[10px] font-medium text-zinc-400">
+                          {formatAxisDay(day.date)}
+                        </span>
                       </div>
-                      <span className="shrink-0 text-[10px] font-medium text-zinc-400">
-                        {formatAxisDay(day.date)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mt-4 min-w-0 overflow-x-clip touch-pan-y">
+                  <div
+                    className={`flex h-40 min-w-0 items-stretch px-0.5 ${
+                      periodDays === 14 ? 'gap-[3px]' : 'gap-[2px]'
+                    }`}
+                  >
+                    {summary.days.map((day) => {
+                      const intakePct = day.isLogged
+                        ? Math.min(100, Math.max(4, (day.totals.kcal / chartMaxKcal) * 100))
+                        : 0;
+                      const targetPct = Math.min(
+                        96,
+                        Math.max(4, (day.goalInfo.effectiveGoals.kcal / chartMaxKcal) * 100)
+                      );
+                      const isOver =
+                        day.isLogged && day.totals.kcal > day.goalInfo.effectiveGoals.kcal;
+
+                      return (
+                        <div
+                          key={day.date}
+                          title={`${formatShortDay(day.date)}: ${
+                            day.isLogged
+                              ? `${formatMacroNumber(day.totals.kcal, 0)} kcal`
+                              : 'Kayıt yok'
+                          }`}
+                          className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-end"
+                        >
+                          <div className="relative flex min-h-0 w-full flex-1 items-end justify-center rounded-sm bg-white/[0.04]">
+                            <span
+                              aria-hidden="true"
+                              style={{ bottom: `${targetPct}%` }}
+                              className="pointer-events-none absolute inset-x-0 h-[1.5px] bg-white/40"
+                            />
+                            {day.isLogged ? (
+                              <div
+                                style={{ height: `${intakePct}%` }}
+                                className={`w-full rounded-t-sm transition-all ${
+                                  isOver ? 'bg-orange-400/90' : 'bg-emerald-500/90'
+                                }`}
+                              />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="mb-0.5 h-1 w-full rounded-full bg-white/[0.12]"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 text-[10px] text-zinc-400 tabular-nums">
+                    <span>{formatShortDay(summary.startDate)}</span>
+                    <span>
+                      {formatShortDay(
+                        summary.days[Math.floor((summary.days.length - 1) / 2)]?.date ??
+                          summary.endDate
+                      )}
+                    </span>
+                    <span>{formatShortDay(summary.endDate)}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Stacked P-K-Y macro distribution */}
               <div className="mt-4 border-t border-white/[0.06] pt-3">
@@ -724,122 +845,225 @@ export function AnalizPageClient({
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  {summary.days.map((day) => (
-                    <div key={`share_${day.date}`} className="flex min-w-0 items-center gap-2">
-                      <span className="w-12 shrink-0 text-[11px] font-medium text-zinc-400 tabular-nums">
-                        {formatShortDay(day.date)}
-                      </span>
-                      {day.isLogged ? (
+                {periodDays === 7 ? (
+                  <div className="space-y-2">
+                    {summary.days.map((day) => (
+                      <div key={`share_${day.date}`} className="flex min-w-0 items-center gap-2">
+                        <span className="w-12 shrink-0 text-[11px] font-medium text-zinc-400 tabular-nums">
+                          {formatShortDay(day.date)}
+                        </span>
+                        {day.isLogged ? (
+                          <div className="flex h-2.5 min-w-0 flex-1 overflow-clip rounded-full bg-white/[0.06]">
+                            <div
+                              style={{ width: `${day.macroShare.proteinPct}%` }}
+                              className="h-full bg-sky-400"
+                              title={`Protein %${day.macroShare.proteinPct}`}
+                            />
+                            <div
+                              style={{ width: `${day.macroShare.carbPct}%` }}
+                              className="h-full bg-amber-400"
+                              title={`Karb %${day.macroShare.carbPct}`}
+                            />
+                            <div
+                              style={{ width: `${day.macroShare.fatPct}%` }}
+                              className="h-full bg-rose-400"
+                              title={`Yağ %${day.macroShare.fatPct}`}
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex h-2.5 min-w-0 flex-1 items-center rounded-full border border-dashed border-white/[0.12] px-2" />
+                        )}
+                        <span className="w-20 shrink-0 text-right text-[10px] text-zinc-400 tabular-nums">
+                          {day.isLogged
+                            ? `${day.macroShare.proteinPct}/${day.macroShare.carbPct}/${day.macroShare.fatPct}%`
+                            : 'Kayıt yok'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {avgMacroShare ? (
+                      <div className="flex min-w-0 items-center gap-2 rounded-xl bg-white/[0.04] px-2 py-1.5">
+                        <span className="w-16 shrink-0 text-[11px] font-semibold text-zinc-200">
+                          Dönem Ort.
+                        </span>
                         <div className="flex h-2.5 min-w-0 flex-1 overflow-clip rounded-full bg-white/[0.06]">
                           <div
-                            style={{ width: `${day.macroShare.proteinPct}%` }}
+                            style={{ width: `${avgMacroShare.proteinPct}%` }}
                             className="h-full bg-sky-400"
-                            title={`Protein %${day.macroShare.proteinPct}`}
                           />
                           <div
-                            style={{ width: `${day.macroShare.carbPct}%` }}
+                            style={{ width: `${avgMacroShare.carbPct}%` }}
                             className="h-full bg-amber-400"
-                            title={`Karb %${day.macroShare.carbPct}`}
                           />
                           <div
-                            style={{ width: `${day.macroShare.fatPct}%` }}
+                            style={{ width: `${avgMacroShare.fatPct}%` }}
                             className="h-full bg-rose-400"
-                            title={`Yağ %${day.macroShare.fatPct}`}
                           />
                         </div>
-                      ) : (
-                        <div className="flex h-2.5 min-w-0 flex-1 items-center rounded-full border border-dashed border-white/[0.12] px-2" />
-                      )}
-                      <span className="w-20 shrink-0 text-right text-[10px] text-zinc-400 tabular-nums">
-                        {day.isLogged
-                          ? `${day.macroShare.proteinPct}/${day.macroShare.carbPct}/${day.macroShare.fatPct}%`
-                          : 'Kayıt yok'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                        <span className="w-20 shrink-0 text-right text-[10px] font-semibold text-zinc-200 tabular-nums">
+                          {avgMacroShare.proteinPct}/{avgMacroShare.carbPct}/{avgMacroShare.fatPct}%
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {[...summary.days]
+                      .reverse()
+                      .filter((d) => d.isLogged)
+                      .slice(0, 14)
+                      .map((day) => (
+                        <div key={`share_${day.date}`} className="flex min-w-0 items-center gap-2">
+                          <span className="w-16 shrink-0 text-[11px] font-medium text-zinc-400 tabular-nums">
+                            {formatShortDay(day.date)}
+                          </span>
+                          <div className="flex h-2.5 min-w-0 flex-1 overflow-clip rounded-full bg-white/[0.06]">
+                            <div
+                              style={{ width: `${day.macroShare.proteinPct}%` }}
+                              className="h-full bg-sky-400"
+                              title={`Protein %${day.macroShare.proteinPct}`}
+                            />
+                            <div
+                              style={{ width: `${day.macroShare.carbPct}%` }}
+                              className="h-full bg-amber-400"
+                              title={`Karb %${day.macroShare.carbPct}`}
+                            />
+                            <div
+                              style={{ width: `${day.macroShare.fatPct}%` }}
+                              className="h-full bg-rose-400"
+                              title={`Yağ %${day.macroShare.fatPct}`}
+                            />
+                          </div>
+                          <span className="w-20 shrink-0 text-right text-[10px] text-zinc-400 tabular-nums">
+                            {day.macroShare.proteinPct}/{day.macroShare.carbPct}/{day.macroShare.fatPct}%
+                          </span>
+                        </div>
+                      ))}
+
+                    {summary.loggedDaysCount === 0 ? (
+                      <p className="text-[11px] text-zinc-400">
+                        Bu dönemde henüz öğün kaydı bulunmuyor.
+                      </p>
+                    ) : null}
+                    {summary.missingDaysCount > 0 ? (
+                      <p className="text-[10px] text-zinc-500 tabular-nums">
+                        {summary.missingDaysCount} kayıtsız gün hariç tutuldu
+                      </p>
+                    ) : null}
+                  </div>
+                )}
               </div>
             </section>
 
             {/* Day-by-day breakdown cards */}
-            <section className="min-h-0 min-w-0 space-y-2.5 overflow-x-clip touch-pan-y">
-              <h2 className="px-1 text-sm font-semibold text-zinc-100">
-                Gün Kırılımı & Hedef Sapması
-              </h2>
-              {[...summary.days].reverse().map((day) => {
-                const dev = day.kcalDeviationPercent;
-                const devTone =
-                  dev === null
-                    ? 'bg-white/[0.06] text-zinc-400'
-                    : dev > 10
-                      ? 'bg-orange-500/15 text-orange-300'
-                      : dev < -15
-                        ? 'bg-amber-500/15 text-amber-300'
-                        : 'bg-emerald-500/15 text-emerald-300';
+            {(() => {
+              const reversedDays = [...summary.days].reverse();
+              const isCollapsiblePeriod = periodDays > 7;
+              const isImportantDay = (day: (typeof reversedDays)[number]) =>
+                day.isLogged ||
+                day.date === todayDate ||
+                day.goalInfo.dayType === 'training' ||
+                day.goalInfo.source === 'manual';
+              const visibleDays =
+                isCollapsiblePeriod && !showEmptyDays
+                  ? reversedDays.filter(isImportantDay)
+                  : reversedDays;
+              const hiddenEmptyCount = reversedDays.filter((d) => !isImportantDay(d)).length;
 
-                return (
-                  <article
-                    key={`card_${day.date}`}
-                    className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#121216] p-3.5 touch-pan-y"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-xs font-semibold text-zinc-100">
-                            {formatTurkishDateLabel(day.date, todayDate)}
-                          </h3>
-                          <span
-                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${devTone}`}
-                          >
-                            {dev === null
-                              ? 'Kayıt yok'
-                              : `${dev > 0 ? '+' : ''}%${dev}`}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs text-zinc-400 tabular-nums">
-                          {day.isLogged ? (
-                            <>
-                              <span className="font-semibold text-zinc-100">
-                                {formatMacroNumber(day.totals.kcal, 0)}
-                              </span>{' '}
-                              / {formatMacroNumber(day.goalInfo.effectiveGoals.kcal, 0)} kcal
-                            </>
-                          ) : (
-                            `Hedef: ${formatMacroNumber(day.goalInfo.effectiveGoals.kcal, 0)} kcal (hesaba katılmadı)`
-                          )}
-                        </p>
-                      </div>
-
-                      <div className="min-w-0">
-                        <DayModeBadge
-                          goalInfo={day.goalInfo}
-                          onChangeMode={(mode) => void handleChangeDayMode(day.date, mode)}
-                          compact
-                        />
-                      </div>
-                    </div>
-
-                    {day.isLogged ? (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/[0.06] pt-2 text-[11px] tabular-nums">
-                        <span className="text-sky-300">
-                          P {formatMacroNumber(day.totals.protein, 1)} /{' '}
-                          {formatMacroNumber(day.goalInfo.effectiveGoals.protein, 0)}g
-                        </span>
-                        <span className="text-amber-300">
-                          K {formatMacroNumber(day.totals.carb, 1)} /{' '}
-                          {formatMacroNumber(day.goalInfo.effectiveGoals.carb, 0)}g
-                        </span>
-                        <span className="text-rose-300">
-                          Y {formatMacroNumber(day.totals.fat, 1)} /{' '}
-                          {formatMacroNumber(day.goalInfo.effectiveGoals.fat, 0)}g
-                        </span>
-                      </div>
+              return (
+                <section className="min-h-0 min-w-0 space-y-2.5 overflow-x-clip touch-pan-y">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <h2 className="text-sm font-semibold text-zinc-100">
+                      Gün Kırılımı & Hedef Sapması
+                    </h2>
+                    {isCollapsiblePeriod && hiddenEmptyCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowEmptyDays((prev) => !prev)}
+                        className="rounded-lg bg-white/[0.06] px-2.5 py-1 text-[10px] font-semibold text-zinc-300 transition-colors hover:bg-white/[0.12] hover:text-zinc-100 tabular-nums"
+                      >
+                        {showEmptyDays
+                          ? 'Kayıtsız günleri gizle'
+                          : `Kayıtsız günleri göster (${hiddenEmptyCount})`}
+                      </button>
                     ) : null}
-                  </article>
-                );
-              })}
-            </section>
+                  </div>
+
+                  {visibleDays.map((day) => {
+                    const dev = day.kcalDeviationPercent;
+                    const devTone =
+                      dev === null
+                        ? 'bg-white/[0.06] text-zinc-400'
+                        : dev > 10
+                          ? 'bg-orange-500/15 text-orange-300'
+                          : dev < -15
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-emerald-500/15 text-emerald-300';
+
+                    return (
+                      <article
+                        key={`card_${day.date}`}
+                        className="min-h-0 min-w-0 overflow-x-clip rounded-2xl border border-white/[0.08] bg-[#121216] p-3.5 touch-pan-y"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-xs font-semibold text-zinc-100">
+                                {formatTurkishDateLabel(day.date, todayDate)}
+                              </h3>
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${devTone}`}
+                              >
+                                {dev === null
+                                  ? 'Kayıt yok'
+                                  : `${dev > 0 ? '+' : ''}%${dev}`}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-zinc-400 tabular-nums">
+                              {day.isLogged ? (
+                                <>
+                                  <span className="font-semibold text-zinc-100">
+                                    {formatMacroNumber(day.totals.kcal, 0)}
+                                  </span>{' '}
+                                  / {formatMacroNumber(day.goalInfo.effectiveGoals.kcal, 0)} kcal
+                                </>
+                              ) : (
+                                `Hedef: ${formatMacroNumber(day.goalInfo.effectiveGoals.kcal, 0)} kcal (hesaba katılmadı)`
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="min-w-0">
+                            <DayModeBadge
+                              goalInfo={day.goalInfo}
+                              onChangeMode={(mode) => void handleChangeDayMode(day.date, mode)}
+                              compact
+                            />
+                          </div>
+                        </div>
+
+                        {day.isLogged ? (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/[0.06] pt-2 text-[11px] tabular-nums">
+                            <span className="text-sky-300">
+                              P {formatMacroNumber(day.totals.protein, 1)} /{' '}
+                              {formatMacroNumber(day.goalInfo.effectiveGoals.protein, 0)}g
+                            </span>
+                            <span className="text-amber-300">
+                              K {formatMacroNumber(day.totals.carb, 1)} /{' '}
+                              {formatMacroNumber(day.goalInfo.effectiveGoals.carb, 0)}g
+                            </span>
+                            <span className="text-rose-300">
+                              Y {formatMacroNumber(day.totals.fat, 1)} /{' '}
+                              {formatMacroNumber(day.goalInfo.effectiveGoals.fat, 0)}g
+                            </span>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </section>
+              );
+            })()}
           </main>
         ) : (
           <main
@@ -961,7 +1185,7 @@ export function AnalizPageClient({
                 {/* Training vs Rest Day Split */}
                 <section className="min-h-0 min-w-0 overflow-x-clip rounded-3xl border border-white/[0.08] bg-[#121216] p-4 touch-pan-y">
                   <h2 className="text-sm font-semibold text-zinc-100">
-                    İdman / Dinlenme Günü Kırılımı (7 Gün)
+                    İdman / Dinlenme Günü Kırılımı ({periodDays} Gün)
                   </h2>
                   <div className="mt-3 grid min-w-0 grid-cols-2 gap-2.5">
                     <div className="min-w-0 rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.05] p-3">
@@ -1015,9 +1239,16 @@ export function AnalizPageClient({
                 {/* Exercise volume & PR trends */}
                 {hevyAnalytics.exerciseTrends.length > 0 ? (
                   <section className="min-h-0 min-w-0 space-y-2.5 overflow-x-clip touch-pan-y">
-                    <h2 className="px-1 text-sm font-semibold text-zinc-100">
-                      Temel Hareket Hacim & PR Trendi
-                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <h2 className="text-sm font-semibold text-zinc-100">
+                        Temel Hareket Hacim & PR Trendi
+                      </h2>
+                      <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-medium text-zinc-300 tabular-nums">
+                        {hevyAnalytics.exerciseTrendsScope === 'period'
+                          ? `Son ${periodDays}g`
+                          : 'Tüm kayıtlar'}
+                      </span>
+                    </div>
                     {hevyAnalytics.exerciseTrends.map((trend) => {
                       const delta = trend.isBodyweightOnly
                         ? trend.repsDeltaPercent
@@ -1141,16 +1372,25 @@ export function AnalizPageClient({
                               </p>
                             ) : null}
                           </div>
-                          {hevyAnalytics.measurementSummary.weight.delta !== null ? (
-                            <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300 tabular-nums">
-                              {hevyAnalytics.measurementSummary.weight.delta > 0 ? '+' : ''}
-                              {formatMacroNumber(
-                                hevyAnalytics.measurementSummary.weight.delta,
-                                2
-                              )}{' '}
-                              kg
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {hevyAnalytics.measurementSummary.weight.delta !== null ? (
+                              <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300 tabular-nums">
+                                {hevyAnalytics.measurementSummary.weight.delta > 0 ? '+' : ''}
+                                {formatMacroNumber(
+                                  hevyAnalytics.measurementSummary.weight.delta,
+                                  2
+                                )}{' '}
+                                kg
+                              </span>
+                            ) : null}
+                            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-400 tabular-nums">
+                              {hevyAnalytics.measurementSummary.weight.scope === 'all_time'
+                                ? 'Dönem dışı son kayıt'
+                                : hevyAnalytics.measurementSummary.weight.periodPointCount === 1
+                                  ? 'Bu dönemde 1 kayıt'
+                                  : `${periodDays}G değişim`}
                             </span>
-                          ) : null}
+                          </div>
                         </div>
                         <div className="mt-2.5">
                           <MiniSparklineSvg
@@ -1196,16 +1436,25 @@ export function AnalizPageClient({
                               </p>
                             ) : null}
                           </div>
-                          {hevyAnalytics.measurementSummary.waist.delta !== null ? (
-                            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
-                              {hevyAnalytics.measurementSummary.waist.delta > 0 ? '+' : ''}
-                              {formatMacroNumber(
-                                hevyAnalytics.measurementSummary.waist.delta,
-                                1
-                              )}{' '}
-                              cm
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {hevyAnalytics.measurementSummary.waist.delta !== null ? (
+                              <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 tabular-nums">
+                                {hevyAnalytics.measurementSummary.waist.delta > 0 ? '+' : ''}
+                                {formatMacroNumber(
+                                  hevyAnalytics.measurementSummary.waist.delta,
+                                  1
+                                )}{' '}
+                                cm
+                              </span>
+                            ) : null}
+                            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-400 tabular-nums">
+                              {hevyAnalytics.measurementSummary.waist.scope === 'all_time'
+                                ? 'Dönem dışı son kayıt'
+                                : hevyAnalytics.measurementSummary.waist.periodPointCount === 1
+                                  ? 'Bu dönemde 1 kayıt'
+                                  : `${periodDays}G değişim`}
                             </span>
-                          ) : null}
+                          </div>
                         </div>
                         <div className="mt-2.5">
                           <MiniSparklineSvg
@@ -1252,9 +1501,16 @@ export function AnalizPageClient({
                 {/* Recent workouts list */}
                 {hevyAnalytics.recentSessions.length > 0 ? (
                   <section className="min-h-0 min-w-0 space-y-2 overflow-x-clip touch-pan-y">
-                    <h2 className="px-1 text-sm font-semibold text-zinc-100">
-                      Son Antrenmanlar
-                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                      <h2 className="text-sm font-semibold text-zinc-100">
+                        Son Antrenmanlar
+                      </h2>
+                      <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10px] font-medium text-zinc-300 tabular-nums">
+                        {hevyAnalytics.sessionsInPeriodCount > 0
+                          ? `Son ${periodDays}g: ${hevyAnalytics.sessionsInPeriodCount} kayıt`
+                          : 'Dönem dışı son kayıtlar'}
+                      </span>
+                    </div>
                     {hevyAnalytics.recentSessions.map((session) => (
                       <div
                         key={session.id}

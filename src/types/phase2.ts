@@ -1,4 +1,8 @@
-import type { DailyGoals } from '@/types/nutrition';
+import type {
+  DailyGoals,
+  ImportMode,
+  NutritionBackupV1,
+} from '@/types/nutrition';
 
 export type GoalPresetId = 'cut' | 'maintain' | 'bulk';
 
@@ -98,3 +102,32 @@ export interface AnalyticsRecommendation {
   title: string;
   body: string;
 }
+
+export type AnalysisPeriodDays = 7 | 14 | 30;
+
+export type OfflineQueueItemStatus = 'pending' | 'retrying' | 'failed';
+
+export interface OfflineMealQueueItem {
+  id: string;
+  text: string;
+  date: string;
+  currentHour: number;
+  createdAt: string;
+  retryCount: number;
+  retriable: boolean;
+  lastAttemptAt?: string;
+  lastError?: string;
+  status: OfflineQueueItemStatus;
+}
+
+export interface BackupUndoSnapshot {
+  createdAt: string;
+  importMode: ImportMode;
+  importedSummary: {
+    entries: number;
+    favorites: number;
+    brands: number;
+  };
+  previousData: NutritionBackupV1;
+}
+

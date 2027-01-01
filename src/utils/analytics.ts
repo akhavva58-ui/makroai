@@ -1,5 +1,6 @@
 import type { DailyGoals, MacroValues, MealEntry } from '@/types/nutrition';
 import type {
+  AnalysisPeriodDays,
   AnalyticsRecommendation,
   BodyMeasurement,
   DayModeMap,
@@ -10,6 +11,10 @@ import type {
 import { parseLocalDateString, shiftLocalDate } from '@/utils/date';
 import { resolveEffectiveDayGoal } from '@/utils/goalShift';
 import { formatMacroNumber, roundMacro, sumMacros } from '@/utils/macros';
+
+export type { AnalysisPeriodDays };
+
+export const ANALYSIS_PERIOD_OPTIONS: readonly AnalysisPeriodDays[] = [7, 14, 30] as const;
 
 export interface MacroEnergyShare {
   proteinPct: number;
@@ -30,6 +35,7 @@ export interface DayNutritionBreakdown {
 }
 
 export interface SevenDayNutritionSummary {
+  periodDays: number;
   startDate: string;
   endDate: string;
   days: DayNutritionBreakdown[];
@@ -46,6 +52,8 @@ export interface SevenDayNutritionSummary {
   proteinHitDays: number;
   proteinConsistencyPercent: number | null;
 }
+
+export type PeriodNutritionSummary = SevenDayNutritionSummary;
 
 export const EXPORT_REMINDER_TEXT =
   'Haftada 1 veya 2–4 haftada 1 toplu aktarım yeterli';
@@ -85,9 +93,12 @@ export interface WorkoutHighlight {
 }
 
 export interface WorkoutOverviewSummary {
+  periodDays: number;
   latestSession: WorkoutSession | null;
   trainingDaysLast7: number;
   hevySessionsLast7: number;
+  trainingDaysInPeriod: number;
+  hevySessionsInPeriod: number;
   highlight: WorkoutHighlight | null;
 }
 
@@ -108,6 +119,8 @@ export interface MetricTrendPoint {
 }
 
 export interface MetricSummary {
+  scope: 'period' | 'all_time' | 'none';
+  periodPointCount: number;
   latest: number | null;
   latestDate: string | null;
   delta: number | null;
@@ -126,9 +139,12 @@ export interface SplitNutritionAverage {
 }
 
 export interface HevyAndMeasurementAnalytics {
+  periodDays: number;
   hasWorkouts: boolean;
   hasMeasurements: boolean;
   hasAnyData: boolean;
+  exerciseTrendsScope: 'period' | 'all_time';
+  sessionsInPeriodCount: number;
   workoutOverview: WorkoutOverviewSummary;
   trainingContext: HevyNutritionContext;
   daySplit: {
@@ -181,8 +197,9 @@ function foldExerciseKey(name: string): string {
     .trim();
 }
 
-export function buildSevenDayNutritionSummary(params: {
+export function buildPeriodNutritionSummary(params: {
   endDate: string;
+  periodDays: AnalysisPeriodDays;
   entries: readonly MealEntry[];
   baseGoals: DailyGoals;
   workouts: readonly WorkoutSession[];
@@ -190,7 +207,9 @@ export function buildSevenDayNutritionSummary(params: {
   goalShiftConfig: GoalShiftConfig;
 }): SevenDayNutritionSummary {
   const { endDate, entries, baseGoals, workouts, dayModes, goalShiftConfig } = params;
-  const startDate = shiftLocalDate(endDate, -6);
+  const safePeriod: AnalysisPeriodDays =
+    params.periodDays === 14 ? 14 : params.periodDays === 30 ? 30 : 7;
+  const startDate = shiftLocalDate(endDate, -(safePeriod - 1));
 
   const entriesByDate = new Map<string, MealEntry[]>();
   for (const entry of entries) {
@@ -203,7 +222,7 @@ export function buildSevenDayNutritionSummary(params: {
   }
 
   const days: DayNutritionBreakdown[] = [];
-  for (let i = -6; i <= 0; i += 1) {
+  for (let i = -(safePeriod - 1); i <= 0; i += 1) {
     const date = shiftLocalDate(endDate, i);
     const dayEntries = entriesByDate.get(date) ?? [];
     const totals = sumMacros(dayEntries.map((e) => e.totalMacros));
@@ -246,15 +265,16 @@ export function buildSevenDayNutritionSummary(params: {
 
   const loggedDays = days.filter((d) => d.isLogged);
   const loggedDaysCount = loggedDays.length;
-  const missingDaysCount = 7 - loggedDaysCount;
+  const missingDaysCount = safePeriod - loggedDaysCount;
 
   if (loggedDaysCount === 0) {
     return {
+      periodDays: safePeriod,
       startDate,
       endDate,
       days,
       loggedDaysCount: 0,
-      missingDaysCount: 7,
+      missingDaysCount: safePeriod,
       avgKcal: null,
       avgProtein: null,
       avgCarb: null,
@@ -297,6 +317,7 @@ export function buildSevenDayNutritionSummary(params: {
   const proteinConsistencyPercent = Math.round((proteinHitDays / loggedDaysCount) * 100);
 
   return {
+    periodDays: safePeriod,
     startDate,
     endDate,
     days,
@@ -315,18 +336,39 @@ export function buildSevenDayNutritionSummary(params: {
   };
 }
 
-function getRecentWeightDelta(measurements: readonly BodyMeasurement[]): number | null {
-  const withWeight = measurements
+export function buildSevenDayNutritionSummary(params: {
+  endDate: string;
+  entries: readonly MealEntry[];
+  baseGoals: DailyGoals;
+  workouts: readonly WorkoutSession[];
+  dayModes: DayModeMap;
+  goalShiftConfig: GoalShiftConfig;
+}): SevenDayNutritionSummary {
+  return buildPeriodNutritionSummary({
+    ...params,
+    periodDays: 7,
+  });
+}
+
+function getRecentWeightDelta(
+  measurements: readonly BodyMeasurement[],
+  periodDays: number,
+  endDate: string
+): number | null {
+  const allWithWeight = measurements
     .filter((m) => m.weightKg !== undefined && m.weightKg > 0)
     .sort((a, b) => a.date.localeCompare(b.date));
+  const upToEndDate = allWithWeight.filter((m) => m.date <= endDate);
+  const withWeight = upToEndDate.length >= 2 ? upToEndDate : allWithWeight;
   if (withWeight.length < 2) return null;
 
   const latest = withWeight[withWeight.length - 1]!;
   const latestMs = parseLocalDateString(latest.date).getTime();
+  const maxSpanDays = Math.max(14, periodDays);
 
   const windowStart = withWeight.find((m) => {
     const diffDays = (latestMs - parseLocalDateString(m.date).getTime()) / 86400000;
-    return diffDays >= 3 && diffDays <= 14;
+    return diffDays >= 3 && diffDays <= maxSpanDays;
   });
 
   if (!windowStart || windowStart.weightKg === undefined || latest.weightKg === undefined) {
@@ -342,23 +384,24 @@ export function buildAnalyticsRecommendations(
   measurements: readonly BodyMeasurement[]
 ): AnalyticsRecommendation[] {
   const recs: AnalyticsRecommendation[] = [];
+  const periodDays = summary.periodDays || summary.days.length || 7;
 
   if (summary.loggedDaysCount === 0) {
     recs.push({
       id: 'no_data',
       severity: 'info',
-      title: 'Henüz 7 günlük öğün kaydı yok',
+      title: `Henüz ${periodDays} günlük öğün kaydı yok`,
       body: 'Analiz ve deterministik önerilerin oluşması için ana ekrandan en az bir günlük öğün ekleyin.',
     });
     return recs;
   }
 
-  if (summary.loggedDaysCount < 7) {
+  if (summary.loggedDaysCount < periodDays) {
     recs.push({
       id: 'incomplete_days',
       severity: 'warning',
       title: `Yalnızca ${summary.loggedDaysCount} gün kayıtlı`,
-      body: `Eksik ${summary.missingDaysCount} gün 0 kcal açık olarak sayılmadı; ortalamalar ve net denge yalnızca kayıtlı ${summary.loggedDaysCount} gün üzerinden hesaplandı.`,
+      body: `Son ${periodDays} günde eksik ${summary.missingDaysCount} gün 0 kcal açık olarak sayılmadı; ortalamalar ve net denge yalnızca kayıtlı ${summary.loggedDaysCount} gün üzerinden hesaplandı.`,
     });
   }
 
@@ -453,7 +496,7 @@ export function buildAnalyticsRecommendations(
   }
 
   // Optional rapid weight drop check
-  const weightDelta = getRecentWeightDelta(measurements);
+  const weightDelta = getRecentWeightDelta(measurements, periodDays, summary.endDate);
   if (
     weightDelta !== null &&
     weightDelta <= -1.2 &&
@@ -515,10 +558,12 @@ function buildSplitAverage(
 
 function buildMetricSummary(
   measurements: readonly BodyMeasurement[],
+  startDate: string,
+  endDate: string,
   accessor: (m: BodyMeasurement) => number | undefined,
   decimals: number
 ): MetricSummary {
-  const points = measurements
+  const allPoints = measurements
     .map((m) => {
       const value = accessor(m);
       return value !== undefined && Number.isFinite(value) && value > 0
@@ -526,11 +571,14 @@ function buildMetricSummary(
         : null;
     })
     .filter((p): p is MetricTrendPoint => p !== null)
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-14);
+    .sort((a, b) => a.date.localeCompare(b.date));
 
-  if (points.length === 0) {
+  const periodPoints = allPoints.filter((p) => p.date >= startDate && p.date <= endDate);
+
+  if (allPoints.length === 0) {
     return {
+      scope: 'none',
+      periodPointCount: 0,
       latest: null,
       latestDate: null,
       delta: null,
@@ -540,6 +588,9 @@ function buildMetricSummary(
     };
   }
 
+  const scope: 'period' | 'all_time' = periodPoints.length > 0 ? 'period' : 'all_time';
+  const points = scope === 'period' ? periodPoints : allPoints.slice(-14);
+
   const first = points[0]!;
   const last = points[points.length - 1]!;
   const values = points.map((p) => p.value);
@@ -548,6 +599,8 @@ function buildMetricSummary(
   const delta = deltaRaw !== null ? Math.round(deltaRaw * factor) / factor : null;
 
   return {
+    scope,
+    periodPointCount: periodPoints.length,
     latest: last.value,
     latestDate: last.date,
     delta,
@@ -771,10 +824,12 @@ function buildWorkoutHighlight(
 }
 
 function buildHevyNutritionContext(
-  sortedWorkouts: readonly WorkoutSession[],
+  contextWorkouts: readonly WorkoutSession[],
   nutritionSummary: SevenDayNutritionSummary
 ): HevyNutritionContext {
-  const recent = sortedWorkouts.slice(0, 6);
+  const periodDays = nutritionSummary.periodDays || nutritionSummary.days.length || 7;
+  const maxRecent = periodDays === 30 ? 12 : periodDays === 14 ? 8 : 6;
+  const recent = contextWorkouts.slice(0, maxRecent);
   const recentAvgSets =
     recent.length > 0
       ? roundMacro(recent.reduce((s, w) => s + w.totalSets, 0) / recent.length, 1)
@@ -851,16 +906,15 @@ function buildHevyNutritionContext(
 
   if (trainingDays.length === 0) {
     nutritionContextSeverity = 'info';
-    nutritionContextMessage =
-      'Son 7 günde işaretlenmiş veya Hevy ile eşleşen idman günü bulunmuyor.';
-    if (sortedWorkouts.length > 0) {
+    nutritionContextMessage = `Son ${periodDays} günde işaretlenmiş veya Hevy ile eşleşen idman günü bulunmuyor.`;
+    if (contextWorkouts.length > 0) {
       actionTips.push(
         'Bugün antrenman yaptıysanız Genel sekmesinden tek tıkla idman günü işaretleyerek hedef kaydırmasını etkinleştirebilirsiniz.'
       );
     }
   } else if (loggedTrainingDays.length === 0) {
     nutritionContextSeverity = 'warning';
-    nutritionContextMessage = `Son 7 gündeki ${trainingDays.length} idman gününde beslenme kaydı eksik; protein ve karbonhidrat uyumu değerlendirilemedi.`;
+    nutritionContextMessage = `Son ${periodDays} gündeki ${trainingDays.length} idman gününde beslenme kaydı eksik; protein ve karbonhidrat uyumu değerlendirilemedi.`;
     actionTips.push(
       'İdman günlerinde öğünlerinizi kaydetmek toparlanma ve hedef kaydırması yorumlarını netleştirir.'
     );
@@ -940,6 +994,9 @@ export function buildHevyAndMeasurementAnalytics(
   measurements: readonly BodyMeasurement[],
   nutritionSummary: SevenDayNutritionSummary
 ): HevyAndMeasurementAnalytics {
+  const periodDays = nutritionSummary.periodDays || nutritionSummary.days.length || 7;
+  const recentLimit = periodDays === 30 ? 12 : periodDays === 14 ? 8 : 6;
+
   const sortedWorkouts = [...workouts].sort((a, b) => {
     if (a.date !== b.date) return b.date.localeCompare(a.date);
     return (b.startTime ?? '').localeCompare(a.startTime ?? '');
@@ -963,9 +1020,28 @@ export function buildHevyAndMeasurementAnalytics(
 
   const hasWorkouts = sortedWorkouts.length > 0;
   const hasMeasurements = sortedMeasurements.length > 0;
-  const exerciseTrends = buildExerciseTrends(sortedWorkouts);
-  const weightSummary = buildMetricSummary(sortedMeasurements, (m) => m.weightKg, 2);
-  const waistSummary = buildMetricSummary(sortedMeasurements, (m) => m.waistCm, 1);
+  const periodWorkouts = sortedWorkouts.filter(
+    (w) => w.date >= nutritionSummary.startDate && w.date <= nutritionSummary.endDate
+  );
+  const exerciseTrendsScope: 'period' | 'all_time' =
+    periodWorkouts.length > 0 ? 'period' : 'all_time';
+  const workoutsForTrends = periodWorkouts.length > 0 ? periodWorkouts : sortedWorkouts;
+
+  const exerciseTrends = buildExerciseTrends(workoutsForTrends);
+  const weightSummary = buildMetricSummary(
+    sortedMeasurements,
+    nutritionSummary.startDate,
+    nutritionSummary.endDate,
+    (m) => m.weightKg,
+    2
+  );
+  const waistSummary = buildMetricSummary(
+    sortedMeasurements,
+    nutritionSummary.startDate,
+    nutritionSummary.endDate,
+    (m) => m.waistCm,
+    1
+  );
 
   const missingFields: Array<'kilo' | 'bel'> = [];
   if (hasMeasurements) {
@@ -980,26 +1056,34 @@ export function buildHevyAndMeasurementAnalytics(
     if (latestMeasurement.waistCm === undefined) latestEntryMissingFields.push('bel');
   }
 
-  const hevySessionsLast7 = sortedWorkouts.filter(
-    (w) => w.date >= nutritionSummary.startDate && w.date <= nutritionSummary.endDate
-  ).length;
+  const hevySessionsInPeriod = periodWorkouts.length;
+  const recentSessions =
+    periodWorkouts.length > 0
+      ? periodWorkouts.slice(0, recentLimit)
+      : sortedWorkouts.slice(0, 6);
 
   return {
+    periodDays,
     hasWorkouts,
     hasMeasurements,
     hasAnyData: hasWorkouts || hasMeasurements,
+    exerciseTrendsScope,
+    sessionsInPeriodCount: hevySessionsInPeriod,
     workoutOverview: {
+      periodDays,
       latestSession: sortedWorkouts[0] ?? null,
       trainingDaysLast7: trainingDays.length,
-      hevySessionsLast7,
+      hevySessionsLast7: hevySessionsInPeriod,
+      trainingDaysInPeriod: trainingDays.length,
+      hevySessionsInPeriod,
       highlight: buildWorkoutHighlight(exerciseTrends),
     },
-    trainingContext: buildHevyNutritionContext(sortedWorkouts, nutritionSummary),
+    trainingContext: buildHevyNutritionContext(workoutsForTrends, nutritionSummary),
     daySplit: {
       training: buildSplitAverage(trainingDays),
       rest: buildSplitAverage(restDays),
     },
-    recentSessions: sortedWorkouts.slice(0, 6),
+    recentSessions,
     exerciseTrends,
     measurementSummary: {
       latestDate: latestMeasurement?.date ?? null,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makroai-static-v5';
+const CACHE_NAME = 'makroai-static-v6';
 const PRECACHE_URLS = [
   '/manifest.json',
   '/icons/icon-192.png',
@@ -9,7 +9,12 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).catch(() => undefined)
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

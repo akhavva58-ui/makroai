@@ -4,6 +4,7 @@ import type { BodyMeasurement, WorkoutSession } from '@/types/phase2';
 import {
   buildAnalyticsRecommendations,
   buildHevyAndMeasurementAnalytics,
+  buildPeriodNutritionSummary,
   buildSevenDayNutritionSummary,
 } from '@/utils/analytics';
 import {
@@ -424,5 +425,98 @@ describe('7-day empty-day math and deterministic recommendations', () => {
     expect(fallingAnalytics.trainingContext.nutritionContextMessage).toContain('karbonhidrat');
     expect(fallingAnalytics.trainingContext.nutritionContextMessage).toContain('altında');
     expect(fallingAnalytics.trainingContext.actionTips.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('computes 14G and 30G summaries excluding empty/0-kcal days and scoping measurement trends & splits', () => {
+    const workouts = [
+      makeWorkout('2026-12-10', 'Old Push', [{ exercise: 'Bench', weightKg: 75, reps: 8 }]),
+      makeWorkout('2026-12-22', 'Mid Pull', [{ exercise: 'Row', weightKg: 70, reps: 10 }]),
+      makeWorkout('2026-12-30', 'New Push', [{ exercise: 'Bench', weightKg: 85, reps: 8 }]),
+    ];
+    const measurements: BodyMeasurement[] = [
+      { id: 'meas_2026-12-05', date: '2026-12-05', weightKg: 84.5, waistCm: 88.5 },
+      { id: 'meas_2026-12-20', date: '2026-12-20', weightKg: 83.0, waistCm: 87.0 },
+      { id: 'meas_2026-12-30', date: '2026-12-30', weightKg: 82.0, waistCm: 86.0 },
+    ];
+    const entries: MealEntry[] = [
+      makeMeal('2026-12-10', 2700, 170, 320, 75), // inside 30G, outside 14G
+      makeMeal('2026-12-22', 2600, 165, 300, 72), // inside 14G & 30G (training)
+      makeMeal('2026-12-29', 2200, 155, 220, 68), // inside 7G/14G/30G (rest)
+      makeMeal('2026-12-30', 2500, 165, 280, 70), // inside 7G/14G/30G (training)
+      makeMeal('2027-01-01', 0, 0, 0, 0), // 0-kcal supplement day, MUST be excluded
+    ];
+
+    const summary14 = buildPeriodNutritionSummary({
+      endDate: '2027-01-01',
+      periodDays: 14,
+      entries,
+      baseGoals: BASE_GOALS,
+      workouts,
+      dayModes: {},
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+    expect(summary14.periodDays).toBe(14);
+    expect(summary14.days).toHaveLength(14);
+    expect(summary14.loggedDaysCount).toBe(3);
+    expect(summary14.missingDaysCount).toBe(11);
+    expect(summary14.avgKcal).toBe(Math.round((2600 + 2200 + 2500) / 3));
+    // Effective goals: 12-22 (2600), 12-29 (2400), 12-30 (2600) => deltas 0, -200, -100 => -300
+    expect(summary14.netKcalBalance).toBe(-300);
+
+    const recs14 = buildAnalyticsRecommendations(summary14, workouts, measurements);
+    const incomplete14 = recs14.find((r) => r.id === 'incomplete_days');
+    expect(incomplete14?.title).toBe('Yalnızca 3 gün kayıtlı');
+    expect(incomplete14?.body).toContain('Son 14 günde eksik 11 gün');
+
+    const analytics14 = buildHevyAndMeasurementAnalytics(workouts, measurements, summary14);
+    expect(analytics14.periodDays).toBe(14);
+    expect(analytics14.sessionsInPeriodCount).toBe(2);
+    expect(analytics14.exerciseTrendsScope).toBe('period');
+    expect(analytics14.daySplit.training.avgKcal).toBe(2550); // (2600 + 2500) / 2
+    expect(analytics14.daySplit.rest.avgKcal).toBe(2200);
+    expect(analytics14.measurementSummary.weight.scope).toBe('period');
+    expect(analytics14.measurementSummary.weight.periodPointCount).toBe(2);
+    expect(analytics14.measurementSummary.weight.delta).toBe(-1); // 82.0 - 83.0
+    expect(analytics14.measurementSummary.waist.delta).toBe(-1); // 86.0 - 87.0
+
+    const summary30 = buildPeriodNutritionSummary({
+      endDate: '2027-01-01',
+      periodDays: 30,
+      entries,
+      baseGoals: BASE_GOALS,
+      workouts,
+      dayModes: {},
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+    expect(summary30.periodDays).toBe(30);
+    expect(summary30.days).toHaveLength(30);
+    expect(summary30.loggedDaysCount).toBe(4);
+    expect(summary30.missingDaysCount).toBe(26);
+    expect(summary30.avgKcal).toBe(Math.round((2700 + 2600 + 2200 + 2500) / 4));
+    // 12-10 delta +100, 12-22 delta 0, 12-29 delta -200, 12-30 delta -100 => -200
+    expect(summary30.netKcalBalance).toBe(-200);
+
+    const analytics30 = buildHevyAndMeasurementAnalytics(workouts, measurements, summary30);
+    expect(analytics30.sessionsInPeriodCount).toBe(3);
+    expect(analytics30.daySplit.training.avgKcal).toBe(2600); // (2700 + 2600 + 2500) / 3
+    expect(analytics30.daySplit.rest.avgKcal).toBe(2200);
+    expect(analytics30.measurementSummary.weight.periodPointCount).toBe(3);
+    expect(analytics30.measurementSummary.weight.delta).toBe(-2.5); // 82.0 - 84.5
+    expect(analytics30.measurementSummary.waist.delta).toBe(-2.5); // 86.0 - 88.5
+
+    // 7G window falls back to all_time measurement scope when no measurement is in the last 7 days
+    const oldMeasOnly = [{ id: 'meas_2026-12-05', date: '2026-12-05', weightKg: 84.5 }];
+    const summary7 = buildSevenDayNutritionSummary({
+      endDate: '2027-01-01',
+      entries: [],
+      baseGoals: BASE_GOALS,
+      workouts: [],
+      dayModes: {},
+      goalShiftConfig: DEFAULT_GOAL_SHIFT_CONFIG,
+    });
+    const analytics7Fallback = buildHevyAndMeasurementAnalytics([], oldMeasOnly, summary7);
+    expect(analytics7Fallback.measurementSummary.weight.scope).toBe('all_time');
+    expect(analytics7Fallback.measurementSummary.weight.periodPointCount).toBe(0);
+    expect(analytics7Fallback.measurementSummary.weight.latest).toBe(84.5);
   });
 });

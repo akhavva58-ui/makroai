@@ -247,4 +247,69 @@ describe('AnalizPageClient mobile scroll architecture and tabs', () => {
     );
     expect(hevyEmptyHtml).not.toContain('overflow-hidden');
   });
+
+  it('renders 7G / 14G / 30G period selector and responsive 14G/30G views without scroll locks', () => {
+    const richData: AnalizInitialData = {
+      ...SAMPLE_DATA,
+      entries: [
+        makeMeal('2026-12-08', 2200, 155, 220, 65),
+        makeMeal('2026-12-20', 2450, 168, 265, 70),
+        makeMeal('2026-12-26', 2300, 160, 240, 72),
+        makeMeal('2026-12-30', 2550, 165, 295, 73),
+        makeMeal('2027-01-01', 2250, 162, 235, 69),
+      ],
+      measurements: [
+        { id: 'meas_2026-12-05', date: '2026-12-05', weightKg: 84.0, waistCm: 88.0 },
+        { id: 'meas_2026-12-20', date: '2026-12-20', weightKg: 83.1, waistCm: 87.0 },
+        { id: 'meas_2026-12-30', date: '2026-12-30', weightKg: 82.4, waistCm: 86.2 },
+      ],
+    };
+
+    const genel14 = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'genel',
+        initialPeriod: 14,
+        initialData: richData,
+      })
+    );
+    expect(genel14).toContain('aria-label="Analiz dönemi"');
+    expect(genel14).toContain('14 Günlük Özet');
+    expect(genel14).toContain('4/14 gün kayıtlı');
+    expect(genel14).toContain('Net 14G Açık / Fazla');
+    expect(genel14).toContain('Son 14g:');
+    expect(genel14).toMatch(/aria-pressed="true"[^>]*>14G<\/button>/);
+    expect(genel14).not.toContain('overflow-hidden');
+    expect(genel14).not.toContain('h-screen');
+
+    const beslenme30 = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'beslenme',
+        initialPeriod: 30,
+        initialData: richData,
+      })
+    );
+    expect(beslenme30).toContain('30G');
+    expect(beslenme30).toContain('Dönem Ort.');
+    expect(beslenme30).toContain('kayıtsız gün hariç tutuldu');
+    expect(beslenme30).toContain('Kayıtsız günleri göster');
+    expect(beslenme30).toContain('overflow-x-clip');
+    expect(beslenme30).toContain('overflow-y-auto');
+    expect(beslenme30).toContain('overscroll-y-contain');
+    expect(beslenme30).toContain('touch-pan-y');
+    expect(beslenme30).not.toContain('overflow-hidden');
+    expect(beslenme30).not.toContain('h-screen');
+
+    const hevy30 = renderToStaticMarkup(
+      React.createElement(AnalizPageClient, {
+        initialTab: 'hevy',
+        initialPeriod: 30,
+        initialData: richData,
+      })
+    );
+    expect(hevy30).toContain('İdman / Dinlenme Günü Kırılımı (30 Gün)');
+    expect(hevy30).toContain('30G değişim');
+    expect(hevy30).toContain('Son 30g: 1 kayıt');
+    expect(hevy30).not.toContain('overflow-hidden');
+    expect(hevy30).not.toContain('h-screen');
+  });
 });
