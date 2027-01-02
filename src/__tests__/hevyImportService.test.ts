@@ -13,6 +13,7 @@ import {
   parseWorkoutRows,
   parseWorkoutsFile,
   parseXlsxSheets,
+  realignShiftedMeasurementRow,
   repairMojibake,
 } from '@/services/hevyImportService';
 import {
@@ -583,4 +584,182 @@ describe('hevyImportService mojibake, Turkish dates, and CSV-in-XLSX', () => {
     });
   });
 });
+
+describe('hevyImportService shifted measurement rows & abdomen/waist separation', () => {
+  it('realigns unquoted DD Mon YYYY, HH:MM and Mon DD, YYYY, HH:MM rows directly via realignShiftedMeasurementRow', () => {
+    const headers = ['date', 'weight_kg', 'body_fat_percent', 'waist_cm'];
+    expect(
+      realignShiftedMeasurementRow(
+        ['2 Oca 2027', ' 00:00', '87.65', '17.89', '86.0'],
+        headers,
+        0
+      )
+    ).toEqual(['2 Oca 2027, 00:00', '87.65', '17.89', '86.0']);
+
+    expect(
+      realignShiftedMeasurementRow(
+        ['Dec 24', ' 2026', ' 00:00', '85.0', '16.5', '84.0'],
+        headers,
+        0,
+        { preferMDY: true }
+      )
+    ).toEqual(['Dec 24, 2026, 00:00', '85.0', '16.5', '84.0']);
+
+    // Sparse row (trailing empty columns omitted by Excel) still realigns
+    expect(
+      realignShiftedMeasurementRow(
+        ['2 Oca 2027', '00:00', '87.65'],
+        ['date', 'weight_kg', 'body_fat_percent', 'neck_cm', 'waist_cm'],
+        0
+      )
+    ).toEqual(['2 Oca 2027, 00:00', '87.65']);
+
+    // Legitimate Tarih, Saat, Kilo table must NOT shift
+    const timeTableHeaders = ['Tarih', 'Saat', 'Kilo (kg)'];
+    expect(
+      realignShiftedMeasurementRow(['02.01.2027', '08:30', '87.65'], timeTableHeaders, 0)
+    ).toEqual(['02.01.2027', '08:30', '87.65']);
+  });
+
+  it('parses unquoted shifted CSV measurement rows with 18 cells for 17 headers, preserving exact bodyFatPercent, abdomen vs waist, shoulder, and bilateral fields', () => {
+    const csv = [
+      'date,"weight_kg","body_fat_percent","neck_cm","shoulder_cm","chest_cm","left_bicep_cm","right_bicep_cm","left_forearm_cm","right_forearm_cm","abdomen_cm","waist_cm","hips_cm","left_thigh_cm","right_thigh_cm","left_calf_cm","right_calf_cm"',
+      '2 Oca 2027, 00:00,87.65,17.89,39.5,124,106,38.0,39.0,30.5,31.0,91.5,86.0,101.0,59.0,61.0,38.5,39.0',
+    ].join('\n');
+
+    const rows = parseMeasurementRows(parseCsvMatrix(csv));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'meas_2027-01-02',
+      date: '2027-01-02',
+      source: 'import',
+      weightKg: 87.65,
+      bodyFatPercent: 17.89,
+      neckCm: 39.5,
+      shoulderCm: 124,
+      chestCm: 106,
+      leftArmCm: 38,
+      rightArmCm: 39,
+      armCm: 38.5,
+      abdomenCm: 91.5,
+      waistCm: 86,
+      hipCm: 101,
+      leftThighCm: 59,
+      rightThighCm: 61,
+      thighCm: 60,
+    });
+  });
+
+  it('repairs unquoted shifted rows mixed with quoted rows and mojibake Turkish months in CSV-in-XLSX', async () => {
+    const csvLines = [
+      'date,"weight_kg","body_fat_percent","neck_cm","shoulder_cm","chest_cm","left_bicep_cm","right_bicep_cm","left_forearm_cm","right_forearm_cm","abdomen_cm","waist_cm","hips_cm","left_thigh_cm","right_thigh_cm","left_calf_cm","right_calf_cm"',
+      '2 Oca 2027, 00:00,87.65,17.89,39.5,124,106,38.0,39.0,30.5,31.0,91.5,86.0,101.0,59.0,61.0,38.5,39.0',
+      '"22 Oca 2024, 00:00",84.5,16.2,39,120,104,38.0,39.0,30.5,31.0,89,87.5,99,59.0,60.0,38,38.5',
+      '15 Åub 2024, 00:00,82.0,15.0,38.5,119,103,38.5,,30.0,30.0,87,85.0,98,,59.5,38,38',
+    ];
+
+    const zipBytes = await buildMinimalZip({
+      'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="in" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>`,
+      'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>`,
+      'xl/worksheets/sheet1.xml': buildSingleColumnSheetXml(csvLines),
+    });
+
+    const measurements = await parseMeasurementsFile(
+      new File([Uint8Array.from(zipBytes)], 'ölçümler.xlsx')
+    );
+
+    expect(measurements).toHaveLength(3);
+    const jan2027 = measurements.find((m) => m.date === '2027-01-02')!;
+    expect(jan2027.weightKg).toBe(87.65);
+    expect(jan2027.bodyFatPercent).toBe(17.89);
+    expect(jan2027.abdomenCm).toBe(91.5);
+    expect(jan2027.waistCm).toBe(86);
+    expect(jan2027.shoulderCm).toBe(124);
+
+    const feb2024 = measurements.find((m) => m.date === '2024-02-15')!;
+    expect(feb2024.weightKg).toBe(82);
+    expect(feb2024.abdomenCm).toBe(87);
+    expect(feb2024.waistCm).toBe(85);
+    expect(feb2024.leftArmCm).toBe(38.5);
+    expect(feb2024.rightArmCm).toBeUndefined();
+    expect(feb2024.armCm).toBe(38.5);
+    expect(feb2024.rightThighCm).toBe(59.5);
+    expect(feb2024.thighCm).toBe(59.5);
+  });
+
+  it('realigns unquoted English Mon DD, YYYY, HH:MM rows with 2 extra cells', () => {
+    const csv = [
+      'date,weight_kg,body_fat_percent,abdomen_cm,waist_cm',
+      'Dec 24, 2026, 00:00,85.0,16.5,90.2,84.0',
+    ].join('\n');
+
+    const rows = parseMeasurementRows(parseCsvMatrix(csv));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'meas_2026-12-24',
+      date: '2026-12-24',
+      weightKg: 85,
+      bodyFatPercent: 16.5,
+      abdomenCm: 90.2,
+      waistCm: 84,
+    });
+  });
+
+  it('keeps abdomen_cm and waist_cm strictly separate when only one is populated', () => {
+    const csv = [
+      'date,abdomen_cm,waist_cm,weight_kg',
+      '2027-01-01,92.0,,86.0',
+      '2027-01-02,,85.5,85.8',
+    ].join('\n');
+
+    const rows = parseMeasurementRows(parseCsvMatrix(csv));
+    const day1 = rows.find((m) => m.date === '2027-01-01')!;
+    const day2 = rows.find((m) => m.date === '2027-01-02')!;
+
+    expect(day1.abdomenCm).toBe(92);
+    expect(day1.waistCm).toBeUndefined();
+    expect(day2.waistCm).toBe(85.5);
+    expect(day2.abdomenCm).toBeUndefined();
+  });
+
+  it('does not shift a legitimate Tarih, Saat, Kilo (kg) table', () => {
+    const csv = [
+      'Tarih,Saat,Kilo (kg)',
+      '02.01.2027,08:30,87.65',
+    ].join('\n');
+
+    const rows = parseMeasurementRows(parseCsvMatrix(csv));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'meas_2027-01-02',
+      date: '2027-01-02',
+      weightKg: 87.65,
+    });
+  });
+
+  it('averages bilateral arm and thigh sides when merging same-date measurement records', () => {
+    const merged = mergeBodyMeasurements(
+      [{ id: 'meas_2027-01-02', date: '2027-01-02', leftArmCm: 38, leftThighCm: 58 }],
+      [{ id: 'meas_2027-01-02', date: '2027-01-02', rightArmCm: 40, rightThighCm: 60 }]
+    );
+    expect(merged.updated).toBe(1);
+    expect(merged.items[0]).toMatchObject({
+      leftArmCm: 38,
+      rightArmCm: 40,
+      armCm: 39,
+      leftThighCm: 58,
+      rightThighCm: 60,
+      thighCm: 59,
+      source: 'import',
+    });
+  });
+});
+
 

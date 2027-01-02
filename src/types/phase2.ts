@@ -61,19 +61,44 @@ export interface WorkoutSession {
   sourceFile?: string;
 }
 
+export type MeasurementSource = 'import' | 'manual';
+export type BiologicalSex = 'male' | 'female';
+
+export interface BodyProfile {
+  heightCm: number;
+  sex: BiologicalSex;
+}
+
 export interface BodyMeasurement {
-  id: string; // meas_YYYY-MM-DD
+  id: string; // meas_YYYY-MM-DD (imported) or manual_meas_<uuid> (manual)
   date: string; // YYYY-MM-DD
+  source?: MeasurementSource;
+  createdAt?: string; // ISO-8601
+  updatedAt?: string; // ISO-8601
+  heightCm?: number;
   weightKg?: number;
   waistCm?: number;
+  abdomenCm?: number;
   bodyFatPercent?: number;
+  shoulderCm?: number;
   chestCm?: number;
   hipCm?: number;
   neckCm?: number;
   armCm?: number;
+  leftArmCm?: number;
+  rightArmCm?: number;
   thighCm?: number;
+  leftThighCm?: number;
+  rightThighCm?: number;
   notes?: string;
 }
+
+export type ManualMeasurementInput = Omit<
+  BodyMeasurement,
+  'id' | 'source' | 'createdAt' | 'updatedAt'
+>;
+
+export type ManualMeasurementPatch = Partial<ManualMeasurementInput>;
 
 export interface ImportSlotMeta {
   lastImportedAt?: string;

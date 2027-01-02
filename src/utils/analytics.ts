@@ -161,7 +161,9 @@ export interface HevyAndMeasurementAnalytics {
     waist: MetricSummary;
     latestExtras: {
       bodyFatPercent?: number;
+      shoulderCm?: number;
       chestCm?: number;
+      abdomenCm?: number;
       armCm?: number;
       hipCm?: number;
       neckCm?: number;
@@ -169,6 +171,21 @@ export interface HevyAndMeasurementAnalytics {
     };
     recent: BodyMeasurement[];
   };
+}
+
+function compareMeasurementsDesc(a: BodyMeasurement, b: BodyMeasurement): number {
+  if (a.date !== b.date) return b.date.localeCompare(a.date);
+  const aManual = a.source === 'manual' ? 1 : 0;
+  const bManual = b.source === 'manual' ? 1 : 0;
+  if (aManual !== bManual) return bManual - aManual;
+  const tsA = a.updatedAt ?? a.createdAt ?? '';
+  const tsB = b.updatedAt ?? b.createdAt ?? '';
+  if (tsA !== tsB) return tsB.localeCompare(tsA);
+  return b.id.localeCompare(a.id);
+}
+
+function compareMeasurementsAsc(a: BodyMeasurement, b: BodyMeasurement): number {
+  return -compareMeasurementsDesc(a, b);
 }
 
 function computeMacroShare(totals: MacroValues): MacroEnergyShare {
@@ -357,7 +374,7 @@ function getRecentWeightDelta(
 ): number | null {
   const allWithWeight = measurements
     .filter((m) => m.weightKg !== undefined && m.weightKg > 0)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort(compareMeasurementsAsc);
   const upToEndDate = allWithWeight.filter((m) => m.date <= endDate);
   const withWeight = upToEndDate.length >= 2 ? upToEndDate : allWithWeight;
   if (withWeight.length < 2) return null;
@@ -563,15 +580,15 @@ function buildMetricSummary(
   accessor: (m: BodyMeasurement) => number | undefined,
   decimals: number
 ): MetricSummary {
-  const allPoints = measurements
+  const allPoints = [...measurements]
+    .sort(compareMeasurementsAsc)
     .map((m) => {
       const value = accessor(m);
       return value !== undefined && Number.isFinite(value) && value > 0
         ? { date: m.date, value }
         : null;
     })
-    .filter((p): p is MetricTrendPoint => p !== null)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .filter((p): p is MetricTrendPoint => p !== null);
 
   const periodPoints = allPoints.filter((p) => p.date >= startDate && p.date <= endDate);
 
@@ -1002,7 +1019,7 @@ export function buildHevyAndMeasurementAnalytics(
     return (b.startTime ?? '').localeCompare(a.startTime ?? '');
   });
 
-  const sortedMeasurements = [...measurements].sort((a, b) => b.date.localeCompare(a.date));
+  const sortedMeasurements = [...measurements].sort(compareMeasurementsDesc);
 
   const trainingDays = nutritionSummary.days.filter(
     (d) => d.goalInfo.dayType === 'training'
@@ -1012,7 +1029,15 @@ export function buildHevyAndMeasurementAnalytics(
   );
 
   const pickLatestExtra = (
-    field: 'bodyFatPercent' | 'chestCm' | 'armCm' | 'hipCm' | 'neckCm' | 'thighCm'
+    field:
+      | 'bodyFatPercent'
+      | 'shoulderCm'
+      | 'chestCm'
+      | 'abdomenCm'
+      | 'armCm'
+      | 'hipCm'
+      | 'neckCm'
+      | 'thighCm'
   ): number | undefined => {
     const found = sortedMeasurements.find((m) => m[field] !== undefined);
     return found?.[field];
@@ -1093,7 +1118,9 @@ export function buildHevyAndMeasurementAnalytics(
       waist: waistSummary,
       latestExtras: {
         bodyFatPercent: pickLatestExtra('bodyFatPercent'),
+        shoulderCm: pickLatestExtra('shoulderCm'),
         chestCm: pickLatestExtra('chestCm'),
+        abdomenCm: pickLatestExtra('abdomenCm'),
         armCm: pickLatestExtra('armCm'),
         hipCm: pickLatestExtra('hipCm'),
         neckCm: pickLatestExtra('neckCm'),

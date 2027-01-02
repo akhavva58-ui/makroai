@@ -1380,12 +1380,18 @@ export function parseWorkoutRows(
 type MeasurementMetricField =
   | 'weightKg'
   | 'waistCm'
+  | 'abdomenCm'
   | 'bodyFatPercent'
+  | 'shoulderCm'
   | 'chestCm'
   | 'hipCm'
   | 'neckCm'
   | 'armCm'
-  | 'thighCm';
+  | 'leftArmCm'
+  | 'rightArmCm'
+  | 'thighCm'
+  | 'leftThighCm'
+  | 'rightThighCm';
 
 type MeasurementHeaderField =
   | 'date'
@@ -1393,6 +1399,8 @@ type MeasurementHeaderField =
   | 'metricValue'
   | 'weightLbs'
   | 'waistIn'
+  | 'abdomenIn'
+  | 'shoulderIn'
   | 'notes'
   | MeasurementMetricField;
 
@@ -1415,6 +1423,19 @@ const MEASUREMENT_HEADER_ALIASES: Record<MeasurementHeaderField, string[]> = {
   weightLbs: ['weight lbs', 'weight lb', 'kilo lbs', 'kilo lb'],
   waistCm: ['waist cm', 'waist', 'bel cm', 'bel', 'bel cevresi', 'bel cevresi cm'],
   waistIn: ['waist in', 'waist inch', 'bel in'],
+  abdomenCm: [
+    'abdomen cm',
+    'abdomen',
+    'abdominal cm',
+    'karin cm',
+    'karin',
+    'karin cevresi',
+    'karin cevresi cm',
+    'gobek cm',
+    'gobek',
+    'gobek cevresi',
+  ],
+  abdomenIn: ['abdomen in', 'abdomen inch', 'karin in'],
   bodyFatPercent: [
     'body fat',
     'body fat percent',
@@ -1426,9 +1447,46 @@ const MEASUREMENT_HEADER_ALIASES: Record<MeasurementHeaderField, string[]> = {
     'vucut yagi',
     'yag yuzdesi',
   ],
+  shoulderCm: [
+    'shoulder cm',
+    'shoulders cm',
+    'shoulder',
+    'shoulders',
+    'omuz cm',
+    'omuz',
+    'omuz cevresi',
+    'omuz cevresi cm',
+  ],
+  shoulderIn: ['shoulder in', 'shoulder inch', 'omuz in'],
   chestCm: ['chest cm', 'chest', 'gogus cm', 'gogus', 'gogus cevresi'],
   hipCm: ['hip cm', 'hip', 'hips cm', 'hips', 'kalca cm', 'kalca', 'kalca cevresi'],
   neckCm: ['neck cm', 'neck', 'boyun cm', 'boyun', 'boyun cevresi'],
+  leftArmCm: [
+    'left bicep cm',
+    'left biceps cm',
+    'left arm cm',
+    'left bicep',
+    'left arm',
+    'sol kol cm',
+    'sol kol',
+    'sol biceps cm',
+    'sol biceps',
+    'sol pazu cm',
+    'sol pazu',
+  ],
+  rightArmCm: [
+    'right bicep cm',
+    'right biceps cm',
+    'right arm cm',
+    'right bicep',
+    'right arm',
+    'sag kol cm',
+    'sag kol',
+    'sag biceps cm',
+    'sag biceps',
+    'sag pazu cm',
+    'sag pazu',
+  ],
   armCm: [
     'arm cm',
     'arm',
@@ -1436,17 +1494,31 @@ const MEASUREMENT_HEADER_ALIASES: Record<MeasurementHeaderField, string[]> = {
     'biceps cm',
     'bicep',
     'biceps',
-    'left bicep cm',
-    'right bicep cm',
     'kol cm',
     'kol',
     'kol cevresi',
   ],
+  leftThighCm: [
+    'left thigh cm',
+    'left thigh',
+    'left leg cm',
+    'sol bacak cm',
+    'sol bacak',
+    'sol uyluk cm',
+    'sol uyluk',
+  ],
+  rightThighCm: [
+    'right thigh cm',
+    'right thigh',
+    'right leg cm',
+    'sag bacak cm',
+    'sag bacak',
+    'sag uyluk cm',
+    'sag uyluk',
+  ],
   thighCm: [
     'thigh cm',
     'thigh',
-    'left thigh cm',
-    'right thigh cm',
     'bacak cm',
     'bacak',
     'uyluk cm',
@@ -1478,19 +1550,34 @@ function matchMeasurementField(headerCell: string): MeasurementHeaderField | nul
   const key = normalizeHeaderKey(headerCell);
   if (!key) return null;
 
-  // Exclude forearm columns so they never overwrite bicep/arm measurements
-  if (key.includes('forearm') || key.includes('on kol')) return null;
+  // Exclude forearms and calves so they never overwrite bicep/thigh measurements
+  if (
+    key.includes('forearm') ||
+    key.includes('on kol') ||
+    key.includes('calf') ||
+    key.includes('baldir')
+  ) {
+    return null;
+  }
 
   const order: MeasurementHeaderField[] = [
     'weightLbs',
+    'abdomenIn',
     'waistIn',
+    'shoulderIn',
     'weightKg',
+    'abdomenCm',
     'waistCm',
     'bodyFatPercent',
+    'shoulderCm',
     'chestCm',
     'hipCm',
     'neckCm',
+    'leftArmCm',
+    'rightArmCm',
     'armCm',
+    'leftThighCm',
+    'rightThighCm',
     'thighCm',
     'metricName',
     'metricValue',
@@ -1505,8 +1592,14 @@ function matchMeasurementField(headerCell: string): MeasurementHeaderField | nul
   }
 
   if (key.includes('lbs') || /\blb\b/.test(key)) return 'weightLbs';
+  if (key.includes('abdomen') || key.includes('abdominal') || key.includes('karin') || key.includes('gobek')) {
+    return key.includes('inch') || /\bin\b/.test(key) ? 'abdomenIn' : 'abdomenCm';
+  }
   if (key.includes('waist') || key.includes('bel')) {
     return key.includes('inch') || /\bin\b/.test(key) ? 'waistIn' : 'waistCm';
+  }
+  if (key.includes('shoulder') || key.includes('omuz')) {
+    return key.includes('inch') || /\bin\b/.test(key) ? 'shoulderIn' : 'shoulderCm';
   }
   if (key.includes('weight') || key.includes('kilo') || key.includes('agirlik')) return 'weightKg';
   if (key.includes('yag') || key.includes('body fat') || key.includes('fat pct')) {
@@ -1515,8 +1608,16 @@ function matchMeasurementField(headerCell: string): MeasurementHeaderField | nul
   if (key.includes('gogus') || key.includes('chest')) return 'chestCm';
   if (key.includes('kalca') || key.includes('hip')) return 'hipCm';
   if (key.includes('boyun') || key.includes('neck')) return 'neckCm';
-  if (key.includes('bicep') || key.includes('kol') || /\barm\b/.test(key)) return 'armCm';
-  if (key.includes('bacak') || key.includes('uyluk') || key.includes('thigh')) return 'thighCm';
+  if (key.includes('bicep') || key.includes('pazu') || key.includes('kol') || /\barm\b/.test(key)) {
+    if (key.includes('left') || key.includes('sol')) return 'leftArmCm';
+    if (key.includes('right') || key.includes('sag')) return 'rightArmCm';
+    return 'armCm';
+  }
+  if (key.includes('bacak') || key.includes('uyluk') || key.includes('thigh')) {
+    if (key.includes('left') || key.includes('sol')) return 'leftThighCm';
+    if (key.includes('right') || key.includes('sag')) return 'rightThighCm';
+    return 'thighCm';
+  }
   if (key.includes('tarih') || key.includes('date')) return 'date';
   if (key.includes('not') || key.includes('aciklama')) return 'notes';
   if (key.includes('deger') || key.includes('value')) return 'metricValue';
@@ -1548,9 +1649,21 @@ function assignMeasurementMetric(
     case 'waistIn':
       target.waistCm = roundMacro(num * IN_TO_CM, 1);
       return true;
+    case 'abdomenCm':
+      target.abdomenCm = roundMacro(num, 1);
+      return true;
+    case 'abdomenIn':
+      target.abdomenCm = roundMacro(num * IN_TO_CM, 1);
+      return true;
     case 'bodyFatPercent':
       if (num > 75) return false;
-      target.bodyFatPercent = roundMacro(num, 1);
+      target.bodyFatPercent = roundMacro(num, 2);
+      return true;
+    case 'shoulderCm':
+      target.shoulderCm = roundMacro(num, 1);
+      return true;
+    case 'shoulderIn':
+      target.shoulderCm = roundMacro(num * IN_TO_CM, 1);
       return true;
     case 'chestCm':
       target.chestCm = roundMacro(num, 1);
@@ -1561,8 +1674,20 @@ function assignMeasurementMetric(
     case 'neckCm':
       target.neckCm = roundMacro(num, 1);
       return true;
+    case 'leftArmCm':
+      target.leftArmCm = roundMacro(num, 1);
+      return true;
+    case 'rightArmCm':
+      target.rightArmCm = roundMacro(num, 1);
+      return true;
     case 'armCm':
       target.armCm = roundMacro(num, 1);
+      return true;
+    case 'leftThighCm':
+      target.leftThighCm = roundMacro(num, 1);
+      return true;
+    case 'rightThighCm':
+      target.rightThighCm = roundMacro(num, 1);
       return true;
     case 'thighCm':
       target.thighCm = roundMacro(num, 1);
@@ -1575,16 +1700,136 @@ function assignMeasurementMetric(
 const METRIC_FIELDS: readonly MeasurementMetricField[] = [
   'weightKg',
   'waistCm',
+  'abdomenCm',
   'bodyFatPercent',
+  'shoulderCm',
   'chestCm',
   'hipCm',
   'neckCm',
   'armCm',
+  'leftArmCm',
+  'rightArmCm',
   'thighCm',
+  'leftThighCm',
+  'rightThighCm',
 ];
+
+function averageOptionalSides(left?: number, right?: number): number | undefined {
+  const values: number[] = [];
+  if (left !== undefined && Number.isFinite(left) && left > 0) values.push(left);
+  if (right !== undefined && Number.isFinite(right) && right > 0) values.push(right);
+  if (values.length === 0) return undefined;
+  return roundMacro(values.reduce((sum, v) => sum + v, 0) / values.length, 1);
+}
 
 function hasAnyMeasurementValue(record: BodyMeasurement): boolean {
   return METRIC_FIELDS.some((field) => record[field] !== undefined);
+}
+
+function isStandaloneTimeCell(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+
+  const h24 = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (h24) {
+    const hh = Number(h24[1]);
+    const mm = Number(h24[2]);
+    const ss = h24[3] !== undefined ? Number(h24[3]) : 0;
+    return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59;
+  }
+
+  const ampm = trimmed.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)$/i);
+  if (ampm) {
+    const hh = Number(ampm[1]);
+    const mm = Number(ampm[2]);
+    const ss = ampm[3] !== undefined ? Number(ampm[3]) : 0;
+    return hh >= 1 && hh <= 12 && mm >= 0 && mm <= 59 && ss >= 0 && ss <= 59;
+  }
+
+  return false;
+}
+
+function isTimeOnlyHeader(headerCell: string): boolean {
+  const key = normalizeHeaderKey(headerCell);
+  return (
+    key === 'time' ||
+    key === 'saat' ||
+    key === 'zaman' ||
+    key === 'clock' ||
+    key === 'hour'
+  );
+}
+
+/**
+ * Realigns measurement CSV / CSV-in-XLSX rows where an unquoted date-time value
+ * (e.g. `2 Oca 2027, 00:00,87.65,...` or `Dec 24, 2026, 00:00,85.0,...`) was split
+ * across multiple cells, shifting every subsequent metric column to the right.
+ */
+export function realignShiftedMeasurementRow(
+  row: readonly string[],
+  headerRow: readonly string[],
+  dateColIndex: number,
+  options?: { date1904?: boolean; preferMDY?: boolean }
+): string[] {
+  if (dateColIndex < 0 || row.length <= dateColIndex + 1) {
+    return [...row];
+  }
+
+  if (isTimeOnlyHeader(headerRow[dateColIndex + 1] ?? '')) {
+    return [...row];
+  }
+
+  let effectiveHeaderLen = headerRow.length;
+  for (let i = headerRow.length - 1; i >= 0; i -= 1) {
+    if ((headerRow[i] ?? '').trim().length > 0) {
+      effectiveHeaderLen = i + 1;
+      break;
+    }
+  }
+
+  const firstCell = (row[dateColIndex] ?? '').trim();
+  const secondCell = (row[dateColIndex + 1] ?? '').trim();
+
+  // Case 1: unquoted "<date>, <HH:MM>" (handles both full overflowed CSV rows and sparse XLSX rows)
+  if (
+    firstCell &&
+    extractTimeFromRawDate(firstCell) === undefined &&
+    normalizeImportDate(firstCell, options) !== null &&
+    isStandaloneTimeCell(secondCell)
+  ) {
+    return [
+      ...row.slice(0, dateColIndex),
+      `${firstCell}, ${secondCell}`,
+      ...row.slice(dateColIndex + 2),
+    ];
+  }
+
+  // Case 2: unquoted US comma date "<Mon DD>, <YYYY>[, <HH:MM>]"
+  if (
+    row.length > effectiveHeaderLen &&
+    firstCell &&
+    normalizeImportDate(firstCell, options) === null &&
+    /^\d{4}$/.test(secondCell)
+  ) {
+    const combinedDate = `${firstCell}, ${secondCell}`;
+    if (normalizeImportDate(combinedDate, options) !== null) {
+      const thirdCell = (row[dateColIndex + 2] ?? '').trim();
+      if (isStandaloneTimeCell(thirdCell)) {
+        return [
+          ...row.slice(0, dateColIndex),
+          `${combinedDate}, ${thirdCell}`,
+          ...row.slice(dateColIndex + 3),
+        ];
+      }
+      return [
+        ...row.slice(0, dateColIndex),
+        combinedDate,
+        ...row.slice(dateColIndex + 2),
+      ];
+    }
+  }
+
+  return [...row];
 }
 
 export function parseMeasurementRows(
@@ -1636,6 +1881,7 @@ export function parseMeasurementRows(
 
   if (bestHeaderIdx === -1) return [];
 
+  const headerRow = expandedRows[bestHeaderIdx] ?? [];
   const dateCol = bestColMap.get('date')![0]!;
   const rawDateSamples = expandedRows
     .slice(bestHeaderIdx + 1)
@@ -1646,14 +1892,18 @@ export function parseMeasurementRows(
   const byDate = new Map<string, BodyMeasurement>();
 
   for (let r = bestHeaderIdx + 1; r < expandedRows.length; r += 1) {
-    const row = expandedRows[r] ?? [];
+    const rawRow = expandedRows[r] ?? [];
+    const row = realignShiftedMeasurementRow(rawRow, headerRow, dateCol, {
+      date1904: options?.date1904,
+      preferMDY,
+    });
     const rawDate = row[dateCol] ?? '';
     const date = normalizeImportDate(rawDate, { date1904: options?.date1904, preferMDY });
     if (!date) continue;
 
     let record = byDate.get(date);
     if (!record) {
-      record = { id: `meas_${date}`, date };
+      record = { id: `meas_${date}`, date, source: 'import' };
     }
 
     let updatedAny = false;
@@ -1698,6 +1948,21 @@ export function parseMeasurementRows(
         if (assignMeasurementMetric(record, field, String(averaged))) {
           updatedAny = true;
         }
+      }
+    }
+
+    if (record.armCm === undefined) {
+      const avgArm = averageOptionalSides(record.leftArmCm, record.rightArmCm);
+      if (avgArm !== undefined) {
+        record.armCm = avgArm;
+        updatedAny = true;
+      }
+    }
+    if (record.thighCm === undefined) {
+      const avgThigh = averageOptionalSides(record.leftThighCm, record.rightThighCm);
+      if (avgThigh !== undefined) {
+        record.thighCm = avgThigh;
+        updatedAny = true;
       }
     }
 
@@ -1799,14 +2064,22 @@ function areMeasurementsEqual(a: BodyMeasurement, b: BodyMeasurement): boolean {
   return (
     a.id === b.id &&
     a.date === b.date &&
+    a.source === b.source &&
+    a.heightCm === b.heightCm &&
     a.weightKg === b.weightKg &&
     a.waistCm === b.waistCm &&
+    a.abdomenCm === b.abdomenCm &&
     a.bodyFatPercent === b.bodyFatPercent &&
+    a.shoulderCm === b.shoulderCm &&
     a.chestCm === b.chestCm &&
     a.hipCm === b.hipCm &&
     a.neckCm === b.neckCm &&
     a.armCm === b.armCm &&
+    a.leftArmCm === b.leftArmCm &&
+    a.rightArmCm === b.rightArmCm &&
     a.thighCm === b.thighCm &&
+    a.leftThighCm === b.leftThighCm &&
+    a.rightThighCm === b.rightThighCm &&
     a.notes === b.notes
   );
 }
@@ -1817,7 +2090,11 @@ export function mergeBodyMeasurements(
 ): UpsertSummary<BodyMeasurement> {
   const map = new Map<string, BodyMeasurement>();
   for (const record of existing) {
-    map.set(record.date, { ...record, id: `meas_${record.date}` });
+    map.set(record.date, {
+      ...record,
+      id: `meas_${record.date}`,
+      source: record.source ?? 'import',
+    });
   }
 
   let added = 0;
@@ -1825,7 +2102,11 @@ export function mergeBodyMeasurements(
   let unchanged = 0;
 
   for (const rec of incoming) {
-    const normalized: BodyMeasurement = { ...rec, id: `meas_${rec.date}` };
+    const normalized: BodyMeasurement = {
+      ...rec,
+      id: `meas_${rec.date}`,
+      source: rec.source ?? 'import',
+    };
     const prev = map.get(normalized.date);
     if (!prev) {
       map.set(normalized.date, normalized);
@@ -1833,17 +2114,52 @@ export function mergeBodyMeasurements(
       continue;
     }
 
+    const leftArmCm = normalized.leftArmCm ?? prev.leftArmCm;
+    const rightArmCm = normalized.rightArmCm ?? prev.rightArmCm;
+    const leftThighCm = normalized.leftThighCm ?? prev.leftThighCm;
+    const rightThighCm = normalized.rightThighCm ?? prev.rightThighCm;
+
+    const derivedArmFromSides = averageOptionalSides(leftArmCm, rightArmCm);
+    const prevArmFromSides = averageOptionalSides(prev.leftArmCm, prev.rightArmCm);
+    const normArmFromSides = averageOptionalSides(normalized.leftArmCm, normalized.rightArmCm);
+    const armCm =
+      normalized.armCm !== undefined && normalized.armCm !== normArmFromSides
+        ? normalized.armCm
+        : derivedArmFromSides !== undefined &&
+            (prev.armCm === undefined || prev.armCm === prevArmFromSides)
+          ? derivedArmFromSides
+          : normalized.armCm ?? prev.armCm;
+
+    const derivedThighFromSides = averageOptionalSides(leftThighCm, rightThighCm);
+    const prevThighFromSides = averageOptionalSides(prev.leftThighCm, prev.rightThighCm);
+    const normThighFromSides = averageOptionalSides(normalized.leftThighCm, normalized.rightThighCm);
+    const thighCm =
+      normalized.thighCm !== undefined && normalized.thighCm !== normThighFromSides
+        ? normalized.thighCm
+        : derivedThighFromSides !== undefined &&
+            (prev.thighCm === undefined || prev.thighCm === prevThighFromSides)
+          ? derivedThighFromSides
+          : normalized.thighCm ?? prev.thighCm;
+
     const merged: BodyMeasurement = {
       id: `meas_${normalized.date}`,
       date: normalized.date,
+      source: normalized.source ?? prev.source ?? 'import',
+      heightCm: normalized.heightCm ?? prev.heightCm,
       weightKg: normalized.weightKg ?? prev.weightKg,
       waistCm: normalized.waistCm ?? prev.waistCm,
+      abdomenCm: normalized.abdomenCm ?? prev.abdomenCm,
       bodyFatPercent: normalized.bodyFatPercent ?? prev.bodyFatPercent,
+      shoulderCm: normalized.shoulderCm ?? prev.shoulderCm,
       chestCm: normalized.chestCm ?? prev.chestCm,
       hipCm: normalized.hipCm ?? prev.hipCm,
       neckCm: normalized.neckCm ?? prev.neckCm,
-      armCm: normalized.armCm ?? prev.armCm,
-      thighCm: normalized.thighCm ?? prev.thighCm,
+      armCm,
+      leftArmCm,
+      rightArmCm,
+      thighCm,
+      leftThighCm,
+      rightThighCm,
       notes: normalized.notes ?? prev.notes,
     };
 

@@ -15,10 +15,13 @@ import type {
 import type {
   BackupUndoSnapshot,
   BodyMeasurement,
+  BodyProfile,
   DayModeMap,
   DayModePreference,
   GoalShiftConfig,
   HevyImportMeta,
+  ManualMeasurementInput,
+  ManualMeasurementPatch,
   UpsertSummary,
   WorkoutSession,
 } from '@/types/phase2';
@@ -31,7 +34,7 @@ import {
   DEFAULT_GOAL_SHIFT_CONFIG,
   sanitizeGoalShiftConfig,
 } from '@/utils/goalShift';
-import { calculateItemsTotal, createId, sanitizeMacros } from '@/utils/macros';
+import { calculateItemsTotal, createId, roundMacro, sanitizeMacros } from '@/utils/macros';
 import {
   buildBrandShortTag,
   isStrictProductMatch,
@@ -48,12 +51,19 @@ export const STORAGE_KEYS = {
   goals: 'nutri_v1_goals',
   workouts: 'nutri_v2_workouts',
   measurements: 'nutri_v2_measurements',
+  manualMeasurements: 'nutri_v2_manual_measurements',
+  bodyProfile: 'nutri_v2_body_profile',
   dayModes: 'nutri_v2_day_modes',
   goalShiftConfig: 'nutri_v2_goal_shift',
   importMeta: 'nutri_v2_import_meta',
   offlineMealQueue: 'nutri_v2_offline_meal_queue',
   backupUndoSnapshot: 'nutri_v2_backup_undo',
 } as const;
+
+export const DEFAULT_BODY_PROFILE: BodyProfile = {
+  heightCm: 170,
+  sex: 'male',
+};
 
 export const DEFAULT_GOALS: DailyGoals = {
   kcal: 2400,
@@ -205,6 +215,17 @@ export interface NutritionStorageAdapter {
     fileName?: string
   ): Promise<UpsertSummary<BodyMeasurement>>;
   clearMeasurements(): Promise<void>;
+  getBodyProfile(): Promise<BodyProfile>;
+  saveBodyProfile(profile: Partial<BodyProfile>): Promise<BodyProfile>;
+  getManualMeasurements(): Promise<BodyMeasurement[]>;
+  getAllMeasurements(): Promise<BodyMeasurement[]>;
+  addManualMeasurement(input: ManualMeasurementInput): Promise<BodyMeasurement>;
+  updateManualMeasurement(
+    id: string,
+    patch: ManualMeasurementPatch
+  ): Promise<BodyMeasurement | null>;
+  deleteManualMeasurement(id: string): Promise<boolean>;
+  clearManualMeasurements(): Promise<void>;
   getImportMeta(): Promise<HevyImportMeta>;
 }
 
@@ -1177,6 +1198,270 @@ export class LocalStorageNutritionService implements NutritionStorageAdapter {
       ...meta,
       measurements: { recordCount: 0 },
     });
+  }
+
+  private sanitizePositiveMetric(
+    raw: number | undefined,
+    decimals: number,
+    bounds?: { min?: number; max?: number }
+  ): number | undefined {
+    if (raw === undefined || !Number.isFinite(raw) || raw <= 0) return undefined;
+    if (bounds?.min !== undefined && raw < bounds.min) return undefined;
+    if (bounds?.max !== undefined && raw > bounds.max) return undefined;
+    return roundMacro(raw, decimals);
+  }
+
+  private averageSides(left?: number, right?: number): number | undefined {
+    const sides: number[] = [];
+    if (left !== undefined && Number.isFinite(left) && left > 0) sides.push(left);
+    if (right !== undefined && Number.isFinite(right) && right > 0) sides.push(right);
+    if (sides.length === 0) return undefined;
+    return roundMacro(sides.reduce((s, v) => s + v, 0) / sides.length, 1);
+  }
+
+  private sanitizeManualMeasurementFields(
+    input: ManualMeasurementInput
+  ): ManualMeasurementInput {
+    if (!input.date || !isValidDateString(input.date)) {
+      throw new Error('Geçerli bir tarih seçin (YYYY-AA-GG).');
+    }
+
+    const heightCm = this.sanitizePositiveMetric(input.heightCm, 1, { min: 100, max: 250 });
+    const weightKg = this.sanitizePositiveMetric(input.weightKg, 2);
+    const bodyFatPercent = this.sanitizePositiveMetric(input.bodyFatPercent, 2, {
+      min: 0.1,
+      max: 75,
+    });
+    const neckCm = this.sanitizePositiveMetric(input.neckCm, 1);
+    const shoulderCm = this.sanitizePositiveMetric(input.shoulderCm, 1);
+    const chestCm = this.sanitizePositiveMetric(input.chestCm, 1);
+    const waistCm = this.sanitizePositiveMetric(input.waistCm, 1);
+    const abdomenCm = this.sanitizePositiveMetric(input.abdomenCm, 1);
+    const hipCm = this.sanitizePositiveMetric(input.hipCm, 1);
+    const leftArmCm = this.sanitizePositiveMetric(input.leftArmCm, 1);
+    const rightArmCm = this.sanitizePositiveMetric(input.rightArmCm, 1);
+    const explicitArmCm = this.sanitizePositiveMetric(input.armCm, 1);
+    const armCm =
+      leftArmCm !== undefined || rightArmCm !== undefined
+        ? this.averageSides(leftArmCm, rightArmCm)
+        : explicitArmCm;
+    const leftThighCm = this.sanitizePositiveMetric(input.leftThighCm, 1);
+    const rightThighCm = this.sanitizePositiveMetric(input.rightThighCm, 1);
+    const explicitThighCm = this.sanitizePositiveMetric(input.thighCm, 1);
+    const thighCm =
+      leftThighCm !== undefined || rightThighCm !== undefined
+        ? this.averageSides(leftThighCm, rightThighCm)
+        : explicitThighCm;
+    const notes = typeof input.notes === 'string' && input.notes.trim() ? input.notes.trim() : undefined;
+
+    const hasMetric = [
+      weightKg,
+      bodyFatPercent,
+      neckCm,
+      shoulderCm,
+      chestCm,
+      waistCm,
+      abdomenCm,
+      hipCm,
+      armCm,
+      leftArmCm,
+      rightArmCm,
+      thighCm,
+      leftThighCm,
+      rightThighCm,
+    ].some((value) => value !== undefined);
+
+    if (!hasMetric) {
+      throw new Error('Kaydetmek için en az bir ölçüm değeri girin.');
+    }
+
+    return {
+      date: input.date,
+      ...(heightCm !== undefined ? { heightCm } : {}),
+      ...(weightKg !== undefined ? { weightKg } : {}),
+      ...(bodyFatPercent !== undefined ? { bodyFatPercent } : {}),
+      ...(neckCm !== undefined ? { neckCm } : {}),
+      ...(shoulderCm !== undefined ? { shoulderCm } : {}),
+      ...(chestCm !== undefined ? { chestCm } : {}),
+      ...(waistCm !== undefined ? { waistCm } : {}),
+      ...(abdomenCm !== undefined ? { abdomenCm } : {}),
+      ...(hipCm !== undefined ? { hipCm } : {}),
+      ...(armCm !== undefined ? { armCm } : {}),
+      ...(leftArmCm !== undefined ? { leftArmCm } : {}),
+      ...(rightArmCm !== undefined ? { rightArmCm } : {}),
+      ...(thighCm !== undefined ? { thighCm } : {}),
+      ...(leftThighCm !== undefined ? { leftThighCm } : {}),
+      ...(rightThighCm !== undefined ? { rightThighCm } : {}),
+      ...(notes !== undefined ? { notes } : {}),
+    };
+  }
+
+  async getBodyProfile(): Promise<BodyProfile> {
+    const raw = this.readJson<Partial<BodyProfile> | null>(STORAGE_KEYS.bodyProfile, null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ...DEFAULT_BODY_PROFILE };
+    }
+    const heightCm =
+      typeof raw.heightCm === 'number' &&
+      Number.isFinite(raw.heightCm) &&
+      raw.heightCm >= 100 &&
+      raw.heightCm <= 250
+        ? roundMacro(raw.heightCm, 1)
+        : DEFAULT_BODY_PROFILE.heightCm;
+    const sex =
+      raw.sex === 'female' || raw.sex === 'male' ? raw.sex : DEFAULT_BODY_PROFILE.sex;
+    return { heightCm, sex };
+  }
+
+  async saveBodyProfile(profile: Partial<BodyProfile>): Promise<BodyProfile> {
+    const current = await this.getBodyProfile();
+    const nextHeight =
+      profile.heightCm !== undefined &&
+      Number.isFinite(profile.heightCm) &&
+      profile.heightCm >= 100 &&
+      profile.heightCm <= 250
+        ? roundMacro(profile.heightCm, 1)
+        : current.heightCm;
+    const nextSex =
+      profile.sex === 'female' || profile.sex === 'male' ? profile.sex : current.sex;
+    const saved: BodyProfile = { heightCm: nextHeight, sex: nextSex };
+    this.writeJson(STORAGE_KEYS.bodyProfile, saved);
+    return saved;
+  }
+
+  async getManualMeasurements(): Promise<BodyMeasurement[]> {
+    const items = this.readArray<BodyMeasurement>(STORAGE_KEYS.manualMeasurements);
+    return items
+      .filter(
+        (m): m is BodyMeasurement =>
+          Boolean(m) &&
+          typeof m.id === 'string' &&
+          typeof m.date === 'string' &&
+          isValidDateString(m.date)
+      )
+      .map((m) => ({ ...m, source: 'manual' as const }))
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        const tsA = a.updatedAt ?? a.createdAt ?? '';
+        const tsB = b.updatedAt ?? b.createdAt ?? '';
+        if (tsA !== tsB) return tsB.localeCompare(tsA);
+        return b.id.localeCompare(a.id);
+      });
+  }
+
+  async getAllMeasurements(): Promise<BodyMeasurement[]> {
+    const [imported, manual] = await Promise.all([
+      this.getMeasurements(),
+      this.getManualMeasurements(),
+    ]);
+    const normalizedImported: BodyMeasurement[] = imported.map((m) => ({
+      ...m,
+      source: m.source ?? 'import',
+    }));
+    return [...manual, ...normalizedImported].sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if (a.source !== b.source) {
+        return a.source === 'manual' ? -1 : 1;
+      }
+      const tsA = a.updatedAt ?? a.createdAt ?? '';
+      const tsB = b.updatedAt ?? b.createdAt ?? '';
+      if (tsA !== tsB) return tsB.localeCompare(tsA);
+      return b.id.localeCompare(a.id);
+    });
+  }
+
+  async addManualMeasurement(input: ManualMeasurementInput): Promise<BodyMeasurement> {
+    const sanitized = this.sanitizeManualMeasurementFields(input);
+    const existing = await this.getManualMeasurements();
+    const now = new Date().toISOString();
+    const created: BodyMeasurement = {
+      ...sanitized,
+      id: createId('manual_meas'),
+      source: 'manual',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.writeJson(STORAGE_KEYS.manualMeasurements, [created, ...existing]);
+    return created;
+  }
+
+  async updateManualMeasurement(
+    id: string,
+    patch: ManualMeasurementPatch
+  ): Promise<BodyMeasurement | null> {
+    const existing = await this.getManualMeasurements();
+    const target = existing.find((item) => item.id === id);
+    if (!target) {
+      return null;
+    }
+
+    const hasKey = <K extends keyof ManualMeasurementPatch>(key: K): boolean =>
+      Object.prototype.hasOwnProperty.call(patch, key);
+
+    const nextLeftArm = hasKey('leftArmCm') ? patch.leftArmCm : target.leftArmCm;
+    const nextRightArm = hasKey('rightArmCm') ? patch.rightArmCm : target.rightArmCm;
+    const nextArm = hasKey('armCm')
+      ? patch.armCm
+      : hasKey('leftArmCm') || hasKey('rightArmCm')
+        ? this.averageSides(nextLeftArm, nextRightArm)
+        : target.armCm;
+
+    const nextLeftThigh = hasKey('leftThighCm') ? patch.leftThighCm : target.leftThighCm;
+    const nextRightThigh = hasKey('rightThighCm') ? patch.rightThighCm : target.rightThighCm;
+    const nextThigh = hasKey('thighCm')
+      ? patch.thighCm
+      : hasKey('leftThighCm') || hasKey('rightThighCm')
+        ? this.averageSides(nextLeftThigh, nextRightThigh)
+        : target.thighCm;
+
+    const mergedInput: ManualMeasurementInput = {
+      date: hasKey('date') && patch.date !== undefined ? patch.date : target.date,
+      heightCm: hasKey('heightCm') ? patch.heightCm : target.heightCm,
+      weightKg: hasKey('weightKg') ? patch.weightKg : target.weightKg,
+      bodyFatPercent: hasKey('bodyFatPercent')
+        ? patch.bodyFatPercent
+        : target.bodyFatPercent,
+      neckCm: hasKey('neckCm') ? patch.neckCm : target.neckCm,
+      shoulderCm: hasKey('shoulderCm') ? patch.shoulderCm : target.shoulderCm,
+      chestCm: hasKey('chestCm') ? patch.chestCm : target.chestCm,
+      waistCm: hasKey('waistCm') ? patch.waistCm : target.waistCm,
+      abdomenCm: hasKey('abdomenCm') ? patch.abdomenCm : target.abdomenCm,
+      hipCm: hasKey('hipCm') ? patch.hipCm : target.hipCm,
+      leftArmCm: nextLeftArm,
+      rightArmCm: nextRightArm,
+      armCm: nextArm,
+      leftThighCm: nextLeftThigh,
+      rightThighCm: nextRightThigh,
+      thighCm: nextThigh,
+      notes: hasKey('notes') ? patch.notes : target.notes,
+    };
+
+    const sanitized = this.sanitizeManualMeasurementFields(mergedInput);
+    const updated: BodyMeasurement = {
+      ...sanitized,
+      id: target.id,
+      source: 'manual',
+      createdAt: target.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = existing.map((item) => (item.id === id ? updated : item));
+    this.writeJson(STORAGE_KEYS.manualMeasurements, nextList);
+    return updated;
+  }
+
+  async deleteManualMeasurement(id: string): Promise<boolean> {
+    const existing = await this.getManualMeasurements();
+    const filtered = existing.filter((item) => item.id !== id);
+    if (filtered.length === existing.length) {
+      return false;
+    }
+    this.writeJson(STORAGE_KEYS.manualMeasurements, filtered);
+    return true;
+  }
+
+  async clearManualMeasurements(): Promise<void> {
+    this.writeJson(STORAGE_KEYS.manualMeasurements, []);
   }
 
   async getImportMeta(): Promise<HevyImportMeta> {

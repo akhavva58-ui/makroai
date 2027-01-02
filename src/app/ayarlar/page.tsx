@@ -16,6 +16,7 @@ import {
   PinOff,
   Plus,
   RotateCcw,
+  Ruler,
   Save,
   Scale,
   Trash2,
@@ -30,6 +31,7 @@ import {
 } from '@/services/hevyImportService';
 import {
   type BackupUndoSnapshot,
+  DEFAULT_BODY_PROFILE,
   DEFAULT_GOALS,
   storageService,
   type UpdateBrandProductInput,
@@ -42,6 +44,9 @@ import type {
   SupplementBrand,
 } from '@/types/nutrition';
 import type {
+  BiologicalSex,
+  BodyMeasurement,
+  BodyProfile,
   DayModeMap,
   DayModePreference,
   GoalShiftConfig,
@@ -87,6 +92,13 @@ export default function SettingsPage() {
   const [goalShift, setGoalShift] = useState<GoalShiftConfig>(DEFAULT_GOAL_SHIFT_CONFIG);
   const [brands, setBrands] = useState<SupplementBrand[]>([]);
   const [workouts, setWorkouts] = useState<WorkoutSession[]>([]);
+  const [manualMeasurements, setManualMeasurements] = useState<BodyMeasurement[]>([]);
+  const [bodyProfile, setBodyProfile] = useState<BodyProfile>(DEFAULT_BODY_PROFILE);
+  const [profileHeightInput, setProfileHeightInput] = useState(
+    String(DEFAULT_BODY_PROFILE.heightCm)
+  );
+  const [profileSex, setProfileSex] = useState<BiologicalSex>(DEFAULT_BODY_PROFILE.sex);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [dayModes, setDayModes] = useState<DayModeMap>({});
   const [importMeta, setImportMeta] = useState<HevyImportMeta>({
     workouts: { recordCount: 0, setCount: 0 },
@@ -175,6 +187,8 @@ export default function SettingsPage() {
         loadedDayModes,
         loadedMeta,
         loadedUndoSnapshot,
+        loadedManualMeasurements,
+        loadedBodyProfile,
       ] = await Promise.all([
         storageService.getGoals(),
         storageService.getGoalShiftConfig(),
@@ -183,6 +197,8 @@ export default function SettingsPage() {
         storageService.getDayModes(),
         storageService.getImportMeta(),
         storageService.getBackupUndoSnapshot(),
+        storageService.getManualMeasurements(),
+        storageService.getBodyProfile(),
       ]);
       setGoals(loadedGoals);
       setGoalShift(loadedShift);
@@ -191,6 +207,10 @@ export default function SettingsPage() {
       setDayModes(loadedDayModes);
       setImportMeta(loadedMeta);
       setUndoSnapshot(loadedUndoSnapshot);
+      setManualMeasurements(loadedManualMeasurements);
+      setBodyProfile(loadedBodyProfile);
+      setProfileHeightInput(String(loadedBodyProfile.heightCm));
+      setProfileSex(loadedBodyProfile.sex);
     } catch {
       showToast('Ayarlar yüklenemedi.', 'error');
     } finally {
@@ -230,6 +250,29 @@ export default function SettingsPage() {
       showToast(err instanceof Error ? err.message : 'Hedefler kaydedilemedi.', 'error');
     } finally {
       setSavingGoals(false);
+    }
+  };
+
+  const handleSaveBodyProfile = async () => {
+    const parsed = parseDecimalInput(profileHeightInput, { allowEmpty: false });
+    if (!parsed.ok || parsed.value < 100 || parsed.value > 250) {
+      showToast('Boy 100 ile 250 cm arasında geçerli bir sayı olmalıdır.', 'error');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const saved = await storageService.saveBodyProfile({
+        heightCm: parsed.value,
+        sex: profileSex,
+      });
+      setBodyProfile(saved);
+      setProfileHeightInput(String(saved.heightCm));
+      setProfileSex(saved.sex);
+      showToast('Vücut profili kaydedildi ✓');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Profil kaydedilemedi.', 'error');
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -295,7 +338,7 @@ export default function SettingsPage() {
     try {
       await storageService.clearMeasurements();
       await loadData();
-      showToast('Kayıtlı ölçüm verileri temizlendi', 'info');
+      showToast('İçe aktarılan ölçüm kayıtları temizlendi (manuel kayıtlar korundu)', 'info');
     } catch {
       showToast('Ölçüm verileri silinemedi.', 'error');
     }
@@ -1267,13 +1310,23 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            <Link
-              href="/analiz"
-              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/12 px-2.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
-            >
-              <span>Analiz</span>
-              <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-            </Link>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Link
+                href="/kompozisyon"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-sky-500/30 bg-sky-500/12 px-2.5 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/20"
+              >
+                <Ruler className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>Kompozisyon</span>
+                <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              </Link>
+              <Link
+                href="/analiz"
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-emerald-500/30 bg-emerald-500/12 px-2.5 text-[11px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20"
+              >
+                <span>Analiz</span>
+                <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              </Link>
+            </div>
           </div>
 
           <div className="mt-4 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1346,7 +1399,7 @@ export default function SettingsPage() {
                     type="button"
                     onClick={() => void handleClearMeasurements()}
                     aria-label="Ölçüm kayıtlarını temizle"
-                    title="Ölçüm kayıtlarını temizle"
+                    title="İçe aktarılan ölçüm kayıtlarını temizle"
                     className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1356,6 +1409,7 @@ export default function SettingsPage() {
 
               <p className="mt-1.5 text-[11px] text-zinc-300 tabular-nums">
                 {importMeta.measurements.recordCount} ölçüm günü
+                {manualMeasurements.length > 0 ? ` · ${manualMeasurements.length} manuel` : ''}
               </p>
               <p className="mt-0.5 truncate text-[10px] text-zinc-400">
                 {formatImportTimestamp(importMeta.measurements.lastImportedAt)}
@@ -1382,6 +1436,88 @@ export default function SettingsPage() {
                 <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {importingMeasurements ? 'İşleniyor...' : 'ölçümler.xlsx / CSV'}
               </button>
+
+              <Link
+                href="/kompozisyon"
+                className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#101014] px-2.5 text-[11px] font-semibold text-zinc-200 transition-colors hover:border-sky-500/35 hover:text-sky-200"
+              >
+                <Ruler className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                <span>Manuel Ölçüm & Kompozisyon</span>
+              </Link>
+            </div>
+          </div>
+
+          {/* Body Profile Defaults for /kompozisyon */}
+          <div className="mt-3 min-w-0 space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#18181d] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-zinc-100">
+                  Vücut Profili (Kompozisyon Varsayılanları)
+                </p>
+                <p className="mt-0.5 text-[10px] text-zinc-400 tabular-nums">
+                  Kayıtlı: {bodyProfile.heightCm} cm ·{' '}
+                  {bodyProfile.sex === 'female' ? 'Kadın' : 'Erkek'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => void handleSaveBodyProfile()}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-sky-500/20 px-3 text-[11px] font-semibold text-sky-100 border border-sky-500/35 transition-colors hover:bg-sky-500/30 disabled:opacity-60"
+              >
+                <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{savingProfile ? 'Kaydediliyor...' : 'Profili Kaydet'}</span>
+              </button>
+            </div>
+
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="flex min-w-[130px] flex-1 items-center gap-2">
+                <label
+                  htmlFor="profile-height-cm"
+                  className="shrink-0 text-xs text-zinc-300"
+                >
+                  Boy (cm)
+                </label>
+                <input
+                  id="profile-height-cm"
+                  type="text"
+                  inputMode="decimal"
+                  value={profileHeightInput}
+                  onChange={(e) => setProfileHeightInput(e.target.value)}
+                  className="h-9 w-full min-w-0 rounded-xl border border-white/[0.1] bg-[#101014] px-2.5 text-sm font-semibold text-zinc-100 tabular-nums"
+                />
+              </div>
+
+              <div
+                role="group"
+                aria-label="Varsayılan cinsiyet"
+                className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#101014] p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={profileSex === 'male'}
+                  onClick={() => setProfileSex('male')}
+                  className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                    profileSex === 'male'
+                      ? 'bg-sky-500/25 text-sky-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Erkek
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={profileSex === 'female'}
+                  onClick={() => setProfileSex('female')}
+                  className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors ${
+                    profileSex === 'female'
+                      ? 'bg-sky-500/25 text-sky-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Kadın
+                </button>
+              </div>
             </div>
           </div>
 

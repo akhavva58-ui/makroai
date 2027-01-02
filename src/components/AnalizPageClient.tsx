@@ -6,12 +6,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Calendar,
   CheckCircle2,
   Dumbbell,
   Info,
   Moon,
   RotateCcw,
+  Ruler,
   Scale,
   Settings,
   TrendingDown,
@@ -221,7 +223,7 @@ export function AnalizPageClient({
         storageService.getGoals(),
         storageService.getEntries(),
         storageService.getWorkouts(),
-        storageService.getMeasurements(),
+        storageService.getAllMeasurements(),
         storageService.getDayModes(),
         storageService.getGoalShiftConfig(),
       ]);
@@ -350,10 +352,22 @@ export function AnalizPageClient({
       value: `%${formatMacroNumber(latestExtras.bodyFatPercent, 1)}`,
     });
   }
+  if (latestExtras.shoulderCm !== undefined) {
+    extraEntries.push({
+      label: 'Omuz',
+      value: `${formatMacroNumber(latestExtras.shoulderCm, 1)} cm`,
+    });
+  }
   if (latestExtras.chestCm !== undefined) {
     extraEntries.push({
       label: 'Göğüs',
       value: `${formatMacroNumber(latestExtras.chestCm, 1)} cm`,
+    });
+  }
+  if (latestExtras.abdomenCm !== undefined) {
+    extraEntries.push({
+      label: 'Karın',
+      value: `${formatMacroNumber(latestExtras.abdomenCm, 1)} cm`,
     });
   }
   if (latestExtras.armCm !== undefined) {
@@ -409,13 +423,23 @@ export function AnalizPageClient({
             </div>
           </div>
 
-          <Link
-            href="/ayarlar"
-            aria-label="Ayarlar"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#121216] text-zinc-300 transition-colors hover:text-white"
-          >
-            <Settings className="h-4.5 w-4.5" aria-hidden="true" />
-          </Link>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Link
+              href="/kompozisyon"
+              aria-label="Vücut kompozisyonu"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-2.5 text-[11px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/20"
+            >
+              <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Kompozisyon</span>
+            </Link>
+            <Link
+              href="/ayarlar"
+              aria-label="Ayarlar"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-[#121216] text-zinc-300 transition-colors hover:text-white"
+            >
+              <Settings className="h-4.5 w-4.5" aria-hidden="true" />
+            </Link>
+          </div>
         </header>
 
         {/* Top 3-tab selector and compact period selector */}
@@ -1086,13 +1110,22 @@ export function AnalizPageClient({
                   dosyalarınızı cihazınızda (sunucuya göndermeden) içe aktarabilirsiniz.
                 </p>
                 <p className="mt-2 text-[11px] text-zinc-500">{EXPORT_REMINDER_TEXT}</p>
-                <Link
-                  href="/ayarlar#hevy-import"
-                  className="mt-5 inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
-                >
-                  <Settings className="h-4 w-4" aria-hidden="true" />
-                  Ayarlar’a Git
-                </Link>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                  <Link
+                    href="/ayarlar#hevy-import"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+                  >
+                    <Settings className="h-4 w-4" aria-hidden="true" />
+                    Ayarlar’a Git
+                  </Link>
+                  <Link
+                    href="/kompozisyon"
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-sky-500/35 bg-sky-500/12 px-4 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/20"
+                  >
+                    <Ruler className="h-4 w-4" aria-hidden="true" />
+                    Kompozisyon & Manuel Ölçüm
+                  </Link>
+                </div>
               </section>
             ) : (
               <>
@@ -1335,11 +1368,20 @@ export function AnalizPageClient({
                           Kilo & Bel Çevresi Özeti
                         </h2>
                       </div>
-                      {hevyAnalytics.measurementSummary.latestDate ? (
-                        <span className="text-[11px] text-zinc-400 tabular-nums">
-                          Son kayıt: {formatDateWithYear(hevyAnalytics.measurementSummary.latestDate)}
-                        </span>
-                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {hevyAnalytics.measurementSummary.latestDate ? (
+                          <span className="text-[11px] text-zinc-400 tabular-nums">
+                            Son kayıt: {formatDateWithYear(hevyAnalytics.measurementSummary.latestDate)}
+                          </span>
+                        ) : null}
+                        <Link
+                          href="/kompozisyon"
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 text-[10px] font-semibold text-sky-200 transition-colors hover:bg-sky-500/20"
+                        >
+                          <span>Kompozisyon & Manuel</span>
+                          <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </Link>
+                      </div>
                     </div>
 
                     {hevyAnalytics.measurementSummary.missingFields.length === 0 &&
@@ -1496,7 +1538,25 @@ export function AnalizPageClient({
                       </div>
                     ) : null}
                   </section>
-                ) : null}
+                ) : (
+                  <section className="flex min-w-0 flex-wrap items-center justify-between gap-3 overflow-x-clip rounded-2xl border border-dashed border-sky-500/30 bg-sky-500/[0.05] px-4 py-3 touch-pan-y">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-sky-200">
+                        Vücut kompozisyonu & manuel ölçüm
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">
+                        US Navy yağ %, LBM, normalize FFMI ve Omuz/Bel oranını hesaplayın.
+                      </p>
+                    </div>
+                    <Link
+                      href="/kompozisyon"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 text-[11px] font-semibold text-sky-100 transition-colors hover:bg-sky-500/25"
+                    >
+                      <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Kompozisyon</span>
+                    </Link>
+                  </section>
+                )}
 
                 {/* Recent workouts list */}
                 {hevyAnalytics.recentSessions.length > 0 ? (
